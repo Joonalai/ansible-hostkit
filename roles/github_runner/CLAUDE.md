@@ -429,12 +429,17 @@ account is set up by `rootless_account`.
     allow-list last commented. The rest of what it does is the next note.
   - **`claude-job-checks`** (`job_checks.py`), which the lead runs after
     its last push, waits for the PR's checks and prints what failed, and
-    as a hook refuses `gh pr ready` until they are green and the branch
-    has every commit of its base, and while someone on the allow-list has
+    as a hook refuses `gh pr ready` until they are green, while the PR
+    conflicts with its base, and while someone on the allow-list has
     asked on the PR, a `@<bot>` comment, review or review comment,
     since the job's run was created: that comment's job waits behind this
     one, and a rebase job that started late must not mark ready a PR the
-    user has since asked more of. On a PR labelled `<bot>:full`, or
+    user has since asked more of. A branch only behind passes: while the
+    gate asked for the base's head, every merge sent the other queued PRs
+    through a rebase, retaken screenshots and CI again, so the owner accepts
+    that two changes which merge cleanly can still break together. It
+    reads `mergeable`, and while GitHub says `UNKNOWN` asks again a few
+    times, then lets the checks decide. On a PR labelled `<bot>:full`, or
     `<bot>:review` with `<bot>:ui`, it also wants the description's
     "Tried" summary to start `Tried: ✅ passed, at <sha>`, and GitHub's
     compare of that sha with the head to change nothing outside

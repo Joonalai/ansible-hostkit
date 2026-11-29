@@ -30,13 +30,14 @@ class GitHub:
         self,
         *answers: list[dict[str, str]] | subprocess.CompletedProcess[str],
         base: Sequence[str] = (),
-        behind: int | subprocess.CompletedProcess[str] = 0,
+        mergeable: Sequence[str] | subprocess.CompletedProcess[str] = ("MERGEABLE",),
         asked: dict[str, list[dict[str, Any]] | subprocess.CompletedProcess[str]] | None = None,
         created: str | subprocess.CompletedProcess[str] = CREATED,
         pr: dict[str, Any] | subprocess.CompletedProcess[str] | None = None,
         since: Sequence[str] | subprocess.CompletedProcess[str] = (),
     ) -> None:
-        self.answers, self.base, self.behind = list(answers), base, behind
+        self.answers, self.base = list(answers), base
+        self.mergeable = mergeable if isinstance(mergeable, subprocess.CompletedProcess) else list(mergeable)
         self.calls: list[tuple[str, ...]] = []
         self.asked, self.created = asked or {}, created
         self.pr = pr if pr is not None else {"labels": [], "body": "", "headRefOid": "abc"}
@@ -55,8 +56,11 @@ class GitHub:
             if isinstance(self.pr, subprocess.CompletedProcess):
                 return cast("subprocess.CompletedProcess[str]", self.pr)
             return done(json.dumps(self.pr))
-        if argv[:3] == ("gh", "pr", "view") and "baseRefName,headRefOid" in argv:
-            return done(json.dumps({"baseRefName": "main", "headRefOid": "abc"}))
+        if argv[:3] == ("gh", "pr", "view") and "baseRefName,mergeable" in argv:
+            if isinstance(self.mergeable, subprocess.CompletedProcess):
+                return cast("subprocess.CompletedProcess[str]", self.mergeable)
+            said = self.mergeable.pop(0) if len(self.mergeable) > 1 else self.mergeable[0]
+            return done(json.dumps({"baseRefName": "main", "mergeable": said}))
         if argv[:3] == ("gh", "pr", "view"):
             return done("abc\n")
         if argv[:2] == ("gh", "api") and argv[2] == "repos/o/r/actions/runs/9":
@@ -69,14 +73,10 @@ class GitHub:
             if isinstance(answer, subprocess.CompletedProcess):
                 return cast("subprocess.CompletedProcess[str]", answer)
             return done("\n".join(json.dumps(each) for each in answer))
-        if argv[:2] == ("gh", "api") and "/compare/" in argv[2] and ".behind_by" not in argv:
+        if argv[:2] == ("gh", "api") and "/compare/" in argv[2]:
             if isinstance(self.since, subprocess.CompletedProcess):
                 return cast("subprocess.CompletedProcess[str]", self.since)
             return done(json.dumps(list(self.since)))
-        if argv[:2] == ("gh", "api") and "/compare/" in argv[2]:
-            if isinstance(self.behind, subprocess.CompletedProcess):
-                return cast("subprocess.CompletedProcess[str]", self.behind)
-            return done(f"{self.behind}\n")
         if argv[:2] == ("gh", "api"):
             return done(json.dumps(list(self.base)))
         raise AssertionError(argv)
@@ -222,26 +222,57 @@ def test_the_hook_reads_the_pr_it_names(command: str) -> None:
     assert asked == [f"repos/o/other/{path}?per_page=100" for path in ("issues/4/comments", "pulls/4/reviews", "pulls/4/comments")]
     view = next(call for call in github.calls if call[:3] == ("gh", "pr", "view"))
     assert view[3:6] == ("4", "-R", "o/other")
-    assert ("gh", "api", "repos/o/other/compare/main...abc", "--jq", ".behind_by") in github.calls
 
 
-def test_the_hook_blocks_a_pr_behind_its_base(capsys: pytest.CaptureFixture[str]) -> None:
-    github = GitHub([check()], behind=3)
+def gate(github: GitHub) -> tuple[str | None, float]:
+    clock = Clock()
+    return job_checks.refusal("3", ENV, github, sleep=clock.sleep), clock.now
+
+
+def asks_of_mergeable(github: GitHub) -> int:
+    return len([call for call in github.calls if "baseRefName,mergeable" in call])
+
+
+def test_the_hook_blocks_a_pr_that_conflicts_with_its_base(capsys: pytest.CaptureFixture[str]) -> None:
+    github = GitHub([check()], mergeable=["CONFLICTING"])
     assert hook("gh pr ready 3", github) == 2
     err = capsys.readouterr().err
-    assert "3 commit(s) behind `main`" in err
+    assert "o/r#3 conflicts with `main`" in err
     assert "git rebase origin/main" in err
     assert not [call for call in github.calls if call[:3] == ("gh", "pr", "checks")]
 
 
-def test_the_hook_blocks_when_it_cannot_tell_whether_the_pr_is_behind(capsys: pytest.CaptureFixture[str]) -> None:
-    github = GitHub([check()], behind=done(stderr="HTTP 404", code=1))
-    assert hook("gh pr ready 3", github) == 2
-    assert "HTTP 404" in capsys.readouterr().err
+def test_a_pr_that_merges_is_ready_without_asking_how_far_behind_it_is() -> None:
+    github = GitHub([check()])
+    assert gate(github) == (None, 0)
+    assert not [call for call in github.calls if "/compare/" in " ".join(call)]
+
+
+def test_an_unknown_merge_is_asked_again_until_github_says() -> None:
+    github = GitHub([check()], mergeable=["UNKNOWN", "CONFLICTING"])
+    reason, waited = gate(github)
+    assert reason is not None and "conflicts with `main`" in reason
+    assert (asks_of_mergeable(github), waited) == (2, job_checks.WAIT)
+
+
+@pytest.mark.parametrize(("bucket", "passes"), [("pass", True), ("fail", False)])
+def test_a_merge_github_never_says_is_left_to_the_checks(bucket: str, passes: bool) -> None:
+    github = GitHub([check(bucket=bucket)], mergeable=["UNKNOWN"])
+    reason, _ = gate(github)
+    assert (reason is None) is passes
+    assert asks_of_mergeable(github) == job_checks.TRIES
+
+
+@pytest.mark.parametrize("answer", [done(stderr="HTTP 404", code=1), done(json.dumps({"baseRefName": "main", "mergeable": None}))])
+def test_the_hook_blocks_when_it_cannot_tell_whether_the_pr_conflicts(
+    answer: subprocess.CompletedProcess[str], capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert hook("gh pr ready 3", GitHub([check()], mergeable=answer)) == 2
+    assert "conflicts with its base could not be read" in capsys.readouterr().err
 
 
 def test_the_undo_asks_nothing_about_the_base() -> None:
-    github = GitHub([check()], behind=3)
+    github = GitHub([check()], mergeable=["CONFLICTING"])
     assert hook("gh pr ready --undo 3", github) == 0
     assert github.calls == []
 

@@ -261,16 +261,17 @@ when the issue has no acceptance lines of its own, and the agreed design to
     with `gh pr ready --undo <n>`. Your comment names the check and what it
     needs.
 - **The last step at every level is `gh pr ready <n>`**, when Progress says
-  done, set before it, and the checks are green, the lead alone included, and with `-R` for
-  each linked PR. A hook refuses it while a check is failing, running or
-  unreadable, or the branch is behind its base, and says how to rebase;
-  on `{{ github_runner_bot }}:full`, and on `{{ github_runner_bot }}:review` with `{{ github_runner_bot }}:ui`, while the
-  description has no "Tried" summary starting `Tried: ✅ passed, at <sha>`,
-  or the PR has changed anything but `docs/` and Markdown since that sha;
-  and while the user has asked for more on the PR since this job started,
-  whose own job comes after yours: say so in your comment and leave the
-  draft to it. Do not look for a way round that. A PR whose work stopped
-  short stays a draft.
+  done, set before it, and the checks are green, the lead alone included,
+  and with `-R` for each linked PR. A hook refuses it while a check is
+  failing, running or unreadable, or the branch conflicts with its base,
+  and says how to rebase. A branch only behind its base is left as it is:
+  never rebase for that. It also refuses it on `{{ github_runner_bot }}:full`, and on
+  `{{ github_runner_bot }}:review` with `{{ github_runner_bot }}:ui`, while the description has no "Tried"
+  summary starting `Tried: ✅ passed, at <sha>`, or the PR has changed
+  anything but `docs/` and Markdown since that sha; and while the user has
+  asked for more on the PR since this job started, whose own job comes
+  after yours: say so in your comment and leave the draft to it. Do not
+  look for a way round that. A PR whose work stopped short stays a draft.
 - **After `gh pr ready`, run `claude-job-checks <n>` again**, for each PR
   you marked. A repository may skip its checks on a draft and run them
   only once the PR is ready, which the first run's "Skipped: all" says, so
