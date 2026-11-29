@@ -45,7 +45,7 @@ writes any of them.
 As a step it also counts, for a job the App's bot started with a marked
 comment, the bot's marked "@<bot>" comments on the thread since someone
 on the allow-list last commented, and refuses past MAX_UNASKED. Each
-script that writes one keeps to three of its own kind, but Claude posts as
+script that writes one keeps to a few of its own kind, but Claude posts as
 the same bot, and a mark the hook missed, one written to a file and
 posted with --body-file say, would otherwise start jobs with no end. The
 cap is above what the scripts together may write.
@@ -114,8 +114,8 @@ NOT_VOUCHING = {f"{BOT}:proposed", f"{BOT}:waiting"}
 # and -retry's, loosely, in case of other spacing.
 AUTO = re.compile(rf"{re.escape(BOT)}:auto-")
 # The most jobs the bot's marked comments may start in a row, all kinds
-# together: continue, rebase and retry three each, and a few of the rest.
-MAX_UNASKED = 12
+# together: continue eight, rebase and retry three each, and a few of the rest.
+MAX_UNASKED = 18
 GUARDED = re.compile(r"\bgit\b[^;&|]*\bpush\b|\bgh\s+(pr|issue|api)\b|\bclaude-job-pr-comments\b")
 
 COMMENT = """Claude has stopped and will not act on #{number}: {reason}

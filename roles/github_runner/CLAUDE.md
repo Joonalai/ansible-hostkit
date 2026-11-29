@@ -348,10 +348,18 @@ account is set up by `rootless_account`.
       `@<bot> continue` as the App's bot, which the workflow takes in
       place of a person's, when the lead ended well, a failed job used
       half its time, or GitHub lost the runner, which its annotation on
-      the job says, and fewer than four did so since someone on the
-      allow-list last commented. Otherwise it turns it into `asked`, a
-      job someone cancelled and a failure early on among them, and after
-      the four with a note of what the user can do with work that large.
+      the job says, and the work still moves. Each continue carries a
+      `<bot>:auto-state` mark with the head, the green checks and
+      Progress's Next; a job after it that changed none of the three moved
+      nothing, and `IDLE_ROUNDS`, two, in a row hand the PR over, as do
+      `ROUNDS`, eight, continues since someone on the allow-list last
+      commented, the eighth telling the lead to make ready what stands on
+      its own. A flat four once handed over work that was nearly done. The
+      mark is the bot's `auto-` kind, which the vouch hook keeps from the
+      lead. A lead that rewords Next without doing it looks like movement,
+      and only the ceiling stops that. Otherwise it turns it into `asked`,
+      a job someone cancelled and a failure early on among them, and work
+      that stopped with a note of what the user can do with it.
       Never `stopped`: `claude-job-queue` continues a stopped draft by
       itself and never an asked one, so `stopped` is the lead's alone,
       for a job out of turns or context, and what the workflow ends on
@@ -397,22 +405,29 @@ account is set up by `rootless_account`.
     `claude-job-rebase`, `claude-job-vouch`, which checks a part with its
     issue, and `claude-job-finish`, whose draft for an issue done in parts
     says `Part of #<issue>` and so closes nothing.
-  - **`claude-job-queue`** (`job_queue.py`) caps the bot's drafts in
-    work at the repository's work runners, `CLAUDE_WORK_RUNNERS`, which
+  - **`claude-job-queue`** (`job_queue.py`) caps the bot's drafts the bot
+    can still finish at the repository's work runners, `CLAUDE_WORK_RUNNERS`, which
     the unit sets from the entry's `runners`, beside
     `CLAUDE_PRIORITY_LABELS` from its `priority_labels`; unset or 0, it
     does nothing. `gate`, right after the level, labels a newly labelled
     issue `<bot>:queued` when the cap is reached, and the job's later
     steps skip on its `queued` output; only an `issues` event with a
-    working label and no open PR of the bot's is ever held. `next`, the
+    working label and no open PR of the bot's is ever held. A stopped
+    draft with rounds left holds a place too, or the next issue started
+    beside work left unfinished; so does a working one whose job died. The
+    ready PRs and the `asked` ones may pile up. The goal is that the queue
+    never stands still: whatever holds a place is worked on or resumed by
+    itself, and has a bound, so a draft out of rounds holds nothing even
+    before it is turned `asked`, and a `<bot>:waiting` one only for
+    `WAITING_DAYS`. A new state that holds a place needs both. `next`, the
     job's last step and the sweep's, fills each free place: a draft at
     `working` untouched for longer than any job, then the stopped drafts,
     which only a lead out of turns or context leaves,
-    oldest first, with `claude-job-finish`'s `auto-continue` mark, so its
-    `ROUNDS` bound this too. A draft past them it turns to `asked`
-    through `claude-job-finish spent <n>`, with finish's own edit and
-    note, since one left `stopped` read as going on by itself for hours;
-    an asked draft is never a candidate again. Then the queued issues, by priority label and then by when the label
+    oldest first, through `claude-job-finish go-on`, so the rule of what
+    goes on is in one script. A draft it hands over it turns to `asked`
+    with finish's own edit and note, since one left `stopped` read as going
+    on by itself for hours; an asked draft is never a candidate again.
+    Then the queued issues, by priority label and then by when the label
     went on, with an `auto-queue` comment that starts the issue at its
     labels' level. What was started in the last half hour and has no
     `working` draft yet counts as in work, or a second `next` before the
@@ -434,8 +449,8 @@ account is set up by `rootless_account`.
     any `<bot>:auto-` mark, so no lead starts a job of its own by
     accident. It reads the command's text, so a mark written to a file and
     posted with `--body-file` passes it; what holds is the step's cap,
-    `MAX_UNASKED`, 12, on the bot's marked comments since someone on the
-    allow-list last commented. The rest of what it does is the next note.
+    `MAX_UNASKED`, 18, above what the scripts together may write, on the
+    bot's marked comments since someone on the allow-list last commented. The rest of what it does is the next note.
   - **`claude-job-checks`** (`job_checks.py`), which the lead runs after
     its last push, waits for the PR's checks and prints what failed, and
     as a hook refuses `gh pr ready` until they are green, while the PR

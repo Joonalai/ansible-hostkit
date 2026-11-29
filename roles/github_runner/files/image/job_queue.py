@@ -10,14 +10,21 @@ rebase. So the number of the bot's drafts in work is capped at the
 repository's work runners, CLAUDE_WORK_RUNNERS, and what comes past the
 cap waits its turn.
 
+What holds a place is what a job is on or will be resumed by itself.
 In work is the number of the bot's open draft PRs whose Progress says
 Status: working, but for one not updated for STALE_MINUTES, whose job died
 with the host and which counts as stopped. A draft labelled <bot>:waiting
-is in work whatever its age: claude-job-retry starts it again by itself.
-An asked draft and a ready PR hold nothing. What was started in the last
-STARTING_MINUTES and has no working draft yet counts too: an open issue
-with a working label, not queued, with no PR of the bot's, updated since;
-and a stopped draft whose last comment is the bot's marked continue.
+is in work for WAITING_DAYS, longer than any usage limit lasts:
+claude-job-retry starts it again by itself, and one it has not started by
+then counts as stopped too. What was started in the last STARTING_MINUTES
+and has no PR yet counts: an open issue with a working label, not queued,
+with no PR of the bot's, updated since.
+
+A stopped draft with rounds left holds a place too, or one just continued:
+the bot can still finish it, and a new issue started beside it leaves it
+unfinished. One that used its ROUNDS holds nothing, whether or not it has
+been turned to asked yet, and neither does an asked draft, which waits for
+the owner, or a ready, merged or closed PR.
 
 - gate, the claude job's first step after the level: on an issues event
   whose label is a working level, for an issue with no open PR of the
@@ -27,12 +34,13 @@ and a stopped draft whose last comment is the bot's marked continue.
   that exists, and is never held. Two issues labelled in the same second
   may both pass; the cap is soft.
 - next, the claude job's last step and the scheduled sweep's: while in
-  work is under the cap, it starts one thing and counts it, in this order:
-  a stale working draft, then the stopped drafts, oldest opened first,
-  each with a marked "@<bot> continue" that claude-job-finish counts
-  among its ROUNDS, so a draft that never finishes ends at asked; a draft
-  that went on ROUNDS times already is turned to asked by
-  `claude-job-finish spent`, with its note to the owner. Then the
+  work, the stopped drafts not counted, is under the cap, it starts one
+  thing and counts it, in this order: a stale working draft, then the
+  stopped drafts, oldest opened first, each through `claude-job-finish
+  go-on`, which comments a marked "@<bot> continue", or, for a draft that
+  stopped moving or used its ROUNDS, turns it to asked with its note to the
+  owner. So a draft that never finishes ends at asked. A stopped draft
+  labelled <bot>:waiting keeps its place and is claude-job-retry's. Then the
   queued issues, by the earliest of CLAUDE_PRIORITY_LABELS they carry,
   then by when they were queued: the label comes off and a marked
   "@<bot> continue" starts the issue at its labels' level.
@@ -75,7 +83,10 @@ WORKING = {BOT, f"{BOT}:review", f"{BOT}:full"}
 # this script's own for an issue it takes from the queue.
 CONTINUE = f"<!-- {BOT}:auto-continue -->"
 FROM_QUEUE = f"<!-- {BOT}:auto-queue -->"
-ROUNDS = 4
+# claude-job-finish's, which decides each continue.
+ROUNDS = 8
+# A waiting draft's longest: a usage limit resets within a week.
+WAITING_DAYS = 8
 # Longer than any job, its parts included, so a working draft untouched
 # for this long has no job left on it.
 STALE_MINUTES = 150
@@ -149,11 +160,21 @@ def pulls(run: Run, env: Env) -> list[Pull]:
     return found
 
 
+def waiting(pr: Pull, now: float) -> bool:
+    """Whether claude-job-retry is still to start it."""
+    return WAITING in pr.labels and now - pr.updated <= WAITING_DAYS * 24 * 60 * 60
+
+
 def stale(pr: Pull, now: float) -> bool:
     """A working draft whose job died: untouched for STALE_MINUTES, and not
     waiting for a usage limit to reset.
     """
-    return WAITING not in pr.labels and now - pr.updated > STALE_MINUTES * 60
+    return not waiting(pr, now) and now - pr.updated > STALE_MINUTES * 60
+
+
+def left(pr: Pull, now: float) -> bool:
+    """A draft with work left that no job is on."""
+    return pr.draft and (pr.status == "stopped" or (pr.status == "working" and stale(pr, now)))
 
 
 def in_work(prs: list[Pull], now: float) -> int:
@@ -177,6 +198,7 @@ def gate(run: Run, env: Env, now: float) -> int:
     if any(pr.issue == number for pr in prs):
         return 0
     held = in_work(prs, now) + starting(run, env, prs, now, but=number)
+    held += sum(1 for pr in prs if left(pr, now) and resumable(run, env, pr, now))
     if held < limit:
         return 0
     run("gh", "api", f"repos/{env['GITHUB_REPOSITORY']}/issues/{number}/labels", "-f", f"labels[]={QUEUED}")
@@ -224,6 +246,16 @@ def continued(env: Env, comments: list[tuple[str, bool, float]], now: float) -> 
         return False
     user, marked, made = comments[-1]
     return user == env["CLAUDE_APP_BOT_ID"] and marked and now - made < STARTING_MINUTES * 60
+
+
+def resumable(run: Run, env: Env, pr: Pull, now: float) -> bool:
+    """Whether a draft with work left goes on by itself: waiting, just
+    continued, or with rounds left.
+    """
+    if waiting(pr, now):
+        return True
+    comments = thread(run, env, pr.number)
+    return continued(env, comments, now) or rounds(env, comments) < ROUNDS
 
 
 def starting(run: Run, env: Env, prs: list[Pull], now: float, but: int = 0) -> int:
@@ -285,23 +317,19 @@ def comment(run: Run, env: Env, number: int, body: str) -> None:
 
 
 def go_on(run: Run, env: Env, pr: Pull, why: str, now: float) -> bool:
-    """Continue a draft, unless it was just continued or went on ROUNDS
-    times already. Whether it takes a place: continued now or just before.
+    """Continue a draft, unless it was just continued, or claude-job-finish
+    hands it to the owner. Whether it takes a place: continued now or just
+    before.
     """
-    comments = thread(run, env, pr.number)
-    if continued(env, comments, now):
+    if continued(env, thread(run, env, pr.number), now):
         print(f"#{pr.number}: continued already, starting")
         return True
-    if rounds(env, comments) >= ROUNDS:
-        # Left as it is, it would read as work that goes on by itself and
-        # never does: finish's own edit and note, so there is one of each.
-        run("claude-job-finish", "spent", str(pr.number))
-        print(f"#{pr.number}: went on {ROUNDS} times already, asked the owner")
-        return False
-    body = f"@{BOT} continue\n\n{CONTINUE}\n{why}, and a runner is free, so the work goes on by itself."
-    comment(run, env, pr.number, body)
-    print(f"#{pr.number}: continued")
-    return True
+    if WAITING in pr.labels:
+        # Waited past any limit's reset, so the sweep is not coming for it.
+        run("gh", "api", "--method", "DELETE", f"repos/{env['GITHUB_REPOSITORY']}/issues/{pr.number}/labels/{WAITING}")
+    said = run("claude-job-finish", "go-on", str(pr.number), why).splitlines()
+    print(f"#{pr.number}: {said[-1] if said else 'nothing said'}")
+    return said[-1:] == ["continued"]
 
 
 def start(run: Run, env: Env, number: int) -> None:
@@ -310,6 +338,27 @@ def start(run: Run, env: Env, number: int) -> None:
     body = f"@{BOT} continue\n\n{FROM_QUEUE}\nA runner is free, so this issue's turn has come."
     comment(run, env, number, body)
     print(f"#{number}: started from the queue")
+
+
+def resume_drafts(run: Run, env: Env, prs: list[Pull], free: int, now: float) -> int:
+    """Continue the drafts left with work, the stale ones first, while there
+    are free places; the places still free.
+    """
+    drafts = sorted((pr for pr in prs if pr.draft), key=lambda pr: pr.opened)
+    candidates = [(pr, "Its job ended with the host") for pr in drafts if pr.status == "working" and stale(pr, now)]
+    candidates += [(pr, "It stopped with work left") for pr in drafts if pr.status == "stopped"]
+    for pr, why in candidates:
+        if free <= 0:
+            break
+        if waiting(pr, now):
+            free -= 1
+            continue
+        try:
+            if go_on(run, env, pr, why, now):
+                free -= 1
+        except (KeyError, ValueError, subprocess.CalledProcessError) as error:
+            print(f"::warning::#{pr.number}: {error}")
+    return free
 
 
 def next_(run: Run, env: Env, now: float) -> int:
@@ -325,17 +374,7 @@ def next_(run: Run, env: Env, now: float) -> int:
     if free <= 0:
         print(f"{limit - free} of {limit} in work, nothing started")
         return 0
-    drafts = sorted((pr for pr in prs if pr.draft), key=lambda pr: pr.opened)
-    candidates = [(pr, "Its job ended with the host") for pr in drafts if pr.status == "working" and stale(pr, now)]
-    candidates += [(pr, "It stopped with work left") for pr in drafts if pr.status == "stopped"]
-    for pr, why in candidates:
-        if free <= 0:
-            break
-        try:
-            if go_on(run, env, pr, why, now):
-                free -= 1
-        except (KeyError, ValueError, subprocess.CalledProcessError) as error:
-            print(f"::warning::#{pr.number}: {error}")
+    free = resume_drafts(run, env, prs, free, now)
     if free > 0:
         for number in queue(run, env)[:free]:
             try:

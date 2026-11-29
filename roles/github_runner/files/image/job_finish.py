@@ -2,7 +2,7 @@
 """Push what a Claude job left behind, for the workflow's step after Claude.
 
     claude-job-finish
-    claude-job-finish spent <number>    claude-job-queue's, for a draft past its rounds
+    claude-job-finish go-on <number> <why>    claude-job-queue's, for a draft left with work
 
 Whatever stopped Claude, a usage limit, the time limit or a crash, nothing
 it did is lost: uncommitted work is committed, the branch pushed, and a
@@ -65,8 +65,16 @@ not go round again. A cancelled one goes on when it was cut off at
 its part's limit, which GitHub ends as cancelled, or when GitHub gave up on
 the runner, which a wifi stall on the box does to every job at once and
 GitHub says in the job's annotation, never when someone cancelled the
-run. Either way only ROUNDS times since someone on
-the allow-list last commented on the PR. A job that goes on says only
+run. Either way only while the work moves: a
+continue records the PR's head, its green checks and the text of
+Progress's Next, in a mark the lead may not write, and a job moved nothing
+when it left the head where it was, turned no check green and left Next as
+it was. After IDLE_ROUNDS such jobs in a row the work is the owner's. Work
+that moves goes on, ROUNDS jobs in all since someone on the allow-list
+last commented on the PR, so one piece of work cannot keep the queue for
+good; the last one's comment tells the lead to make ready what stands on
+its own. Four in a row once handed over work that was nearly done. A job
+that goes on says only
 that: no note that it stopped, which the continue right after it would
 make false.
 A job whose Claude stopped at the usage limit, which WAITING says, is left
@@ -75,9 +83,9 @@ starts again, once the limit resets.
 Otherwise it says in Progress, asked, and on the PR, that the work waits
 for someone, so no PR reads as being worked on when nothing is: a job
 someone cancelled, a failure early on, a lead that ended early with
-nothing committed, rounds it could not count, and work that went on
-ROUNDS times and is still not done, where the note says what the owner
-can do with work that large: another round, the rest in parts, or a
+nothing committed, rounds it could not count, work that stopped moving,
+and work that went on ROUNDS times and is still not done, where the note
+says what the owner can do with it: another round, the rest in parts, or a
 session of their own with the labels off. claude-job-queue continues a
 stopped draft by itself, and never an asked one, so none of these is
 stopped: that is the lead's word alone, for a job out of turns or
@@ -90,11 +98,14 @@ passing "Tried" at the head where the level needs one, and green checks.
 When the gate refuses, Progress says asked, with its reason, and one
 comment says so.
 
-`spent <number>` is the same end for a stopped draft that claude-job-queue
-continued ROUNDS times and would continue again: Progress says asked, by
-the same edit, and the PR gets the same note, once, since an asked draft
-is never the queue's again. It reads GITHUB_REPOSITORY, and RUN_URL or
-the run's own URL from GITHUB_SERVER_URL and GITHUB_RUN_ID.
+`go-on <number> <why>` is the queue's, for a draft left with work that no
+job is on: the same rule, so there is one of it. It comments the continue
+and prints `continued`, or, for work that stopped moving or used its
+rounds, says asked in Progress, by the same edit, with the same note, once,
+since an asked draft is never the queue's again, and prints `asked`. A
+draft with no work left prints `left`. It reads GITHUB_REPOSITORY,
+GITHUB_WORKFLOW, CLAUDE_ALLOWED_IDS, CLAUDE_APP_BOT_ID, and RUN_URL or the
+run's own URL from GITHUB_SERVER_URL and GITHUB_RUN_ID.
 
 Then it hides as outdated the bot's comments that earlier jobs left on
 the thread and the PR and that say nothing now: a stopped note, a marked
@@ -131,11 +142,13 @@ opens), RUN_URL, BOT_NAME, BOT_EMAIL and GITHUB_RUN_ID, and for the related
 repositories CLAUDE_RELATED_REPOS, GITHUB_REPOSITORY and GITHUB_WORKSPACE,
 and GITHUB_EVENT_PATH for whether the job is on a PR. Going on by itself
 takes STARTED and MINUTES (claude-job-level's), CLAUDE_ALLOWED_IDS and
-CLAUDE_APP_BOT_ID; without them the work waits. gh finds its token in GH_TOKEN.
+CLAUDE_APP_BOT_ID, and GITHUB_WORKFLOW, whose own checks do not count;
+without the first four the work waits. gh finds its token in GH_TOKEN.
 
 Standard library only, on the image's python3.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -143,6 +156,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import datetime
 
 # The bot's name, the consumer's: what a comment mentions to start a job,
@@ -267,12 +281,24 @@ LEFT = re.compile(r"(Status: )(?:working|stopped)\b[^\n<]*")
 # takes from the App's bot. The lead's commands may not carry it: see
 # claude-job-vouch --hook.
 AUTO = f"<!-- {BOT}:auto-continue -->"
-# How many jobs in a row go on by themselves before the work waits for
-# someone on the allow-list, and go_on's word for a work that used them up.
-# Four: a full issue often needs three, and with three a PR can stop one
-# round short.
-ROUNDS = 4
+# How many jobs go on by themselves, in all, before the work waits for
+# someone on the allow-list, and how many in a row may move nothing.
+# claude-job-queue counts the same ROUNDS, and claude-job-vouch's cap on
+# the bot's comments is above it. SPENT and STUCK are go_on's words for a
+# work that used up the one or the other.
+ROUNDS = 8
+IDLE_ROUNDS = 2
 SPENT = -1
+STUCK = -3
+# What a continue records of the PR, to tell the next time whether the job
+# after it moved anything. An `auto-` mark, so the lead may not write it.
+STATE = re.compile(rf"<!-- {re.escape(BOT)}:auto-state head=(\w*) next=(\w*) green=([\w,]*) idle=(\d+) -->")
+# Progress's Next, to the end of its section.
+NEXT = re.compile(r"^Next:(.*?)(?=</details>|\Z)", re.MULTILINE | re.DOTALL)
+# What the last continue tells the lead.
+LAST = (
+    " This is the last one: make ready what stands on its own and propose issues for the rest, as your rules say."
+)
 # go_on's word for a lead that ended well, early, with nothing committed:
 # the next job would get the same time and stop the same way.
 IDLE = -2
@@ -281,24 +307,102 @@ IDLE = -2
 LONGER = (("review", 60), ("full", 100))
 
 
-def rounds(run: Run, pr: str, env: Env) -> int:
-    """The PR's jobs that went on by themselves since someone on the
-    allow-list last commented on it.
+@dataclass(frozen=True)
+class State:
+    """What a continue records of a PR: its head, the checks green at it,
+    Progress's Next, and how many jobs in a row had moved none of them.
     """
-    number = pr.rstrip("/").rsplit("/", 1)[-1]
+
+    head: str
+    step: str
+    green: frozenset[str]
+    idle: int = 0
+
+    def mark(self) -> str:
+        """The hidden mark that carries it in the continue's comment."""
+        green = ",".join(sorted(self.green))
+        return f"<!-- {BOT}:auto-state head={self.head} next={self.step} green={green} idle={self.idle} -->"
+
+
+def continues(run: Run, number: str, env: Env) -> list[str]:
+    """The bot's marked continues on the PR since someone on the allow-list
+    last commented on it, oldest first.
+    """
     allowed = {str(each) for each in json.loads(env["CLAUDE_ALLOWED_IDS"])}
     lines = run(
         "gh", "api", f"repos/{env['GITHUB_REPOSITORY']}/issues/{number}/comments", "--paginate",
-        "--jq", f'.[] | "\\(.user.id) \\(.body | contains("{AUTO}"))"',
+        "--jq", ".[] | [(.user.id | tostring), .body] | tojson",
     )
-    count = 0
+    found: list[str] = []
     for line in lines.splitlines():
-        user, marked = line.split()
-        if user in allowed:
-            count = 0
-        elif user == env["CLAUDE_APP_BOT_ID"] and marked == "true":
-            count += 1
-    return count
+        if not line:
+            continue
+        user, text = json.loads(line)
+        if str(user) in allowed:
+            found = []
+        elif str(user) == env["CLAUDE_APP_BOT_ID"] and AUTO in (text or ""):
+            found.append(text)
+    return found
+
+
+def digest(text: str) -> str:
+    """A short name for a text, safe inside a mark."""
+    return hashlib.sha256(" ".join(text.split()).encode()).hexdigest()[:12]
+
+
+def state_of(run: Run, number: str, env: Env) -> State:
+    """The PR as it is now, its own workflow's checks left out."""
+    found = json.loads(run(
+        "gh", "pr", "view", number, "-R", env["GITHUB_REPOSITORY"], "--json", "headRefOid,body,statusCheckRollup",
+    ))
+    steps = NEXT.findall(found.get("body") or "")
+    green = {
+        digest(f"{check.get('workflowName', '')}/{check.get('name') or check.get('context', '')}")
+        for check in found.get("statusCheckRollup") or []
+        if "SUCCESS" in (check.get("conclusion"), check.get("state"))
+        and check.get("workflowName") != env.get("GITHUB_WORKFLOW")
+    }
+    return State(head=found["headRefOid"], step=digest(steps[-1]) if steps else "", green=frozenset(green))
+
+
+def recorded(text: str) -> State | None:
+    """The state a continue's comment carries, or None."""
+    found = STATE.search(text)
+    if not found:
+        return None
+    head, step, green, idle_jobs = found.groups()
+    return State(head=head, step=step, green=frozenset(filter(None, green.split(","))), idle=int(idle_jobs))
+
+
+def moved_on(last: State | None, now: State) -> State:
+    """now, with the jobs in a row that moved nothing counted since last. A
+    check seen green at this head stays seen, so one rerun is no movement.
+    """
+    if last is None:
+        return now
+    same_head = now.head == last.head
+    moved = not same_head or now.step != last.step or bool(now.green - last.green)
+    green = now.green | last.green if same_head else now.green
+    return State(head=now.head, step=now.step, green=green, idle=0 if moved else last.idle + 1)
+
+
+def next_round(run: Run, number: str, env: Env) -> tuple[int, str]:
+    """The round the work would go on in and the mark its continue carries,
+    or SPENT or STUCK with no mark. A PR that cannot be read counts as one
+    nothing moved on, so it neither goes on for ever nor waits at once.
+    """
+    earlier = continues(run, number, env)
+    if len(earlier) >= ROUNDS:
+        return SPENT, ""
+    last = recorded(earlier[-1]) if earlier else None
+    try:
+        state = moved_on(last, state_of(run, number, env))
+    except (KeyError, TypeError, ValueError, subprocess.CalledProcessError) as error:
+        print(f"::warning::Could not tell what #{number}'s last job moved: {getattr(error, 'stderr', '') or error}")
+        state = State(last.head, last.step, last.green, last.idle + 1) if last else None
+    if state is not None and state.idle >= IDLE_ROUNDS:
+        return STUCK, ""
+    return len(earlier) + 1, state.mark() if state else ""
 
 
 def lost(run: Run, env: Env) -> bool:
@@ -349,25 +453,25 @@ def idle(run: Run, env: Env, now: float) -> bool:
         return False
 
 
-def go_on(run: Run, pr: str, outcome: str, env: Env, now: float) -> int:
-    """The round the work goes on in by itself, 0 when it waits, SPENT
-    when it would go on but has gone on ROUNDS times already, or IDLE when
+def go_on(run: Run, pr: str, outcome: str, env: Env, now: float) -> tuple[int, str]:
+    """The round the work goes on in by itself and its continue's mark, or
+    with no mark: 0 when it waits, SPENT when it would go on but has gone
+    on ROUNDS times already, STUCK when it has stopped moving, or IDLE when
     the lead ended early having done nothing.
     """
     if outcome not in ("success", "failure", "cancelled") or not env.get("STARTED", "") or not env.get("MINUTES", ""):
-        return 0
+        return 0, ""
     if outcome == "failure" and now - int(env["STARTED"]) < int(env["MINUTES"]) * 60 / 2:
-        return 0
+        return 0, ""
     if outcome == "success" and idle(run, env, now):
-        return IDLE
+        return IDLE, ""
     if outcome == "cancelled" and abs(now - part_ends(env)) > CUT_OFF_SLACK and not lost(run, env):
-        return 0
+        return 0, ""
     try:
-        done = rounds(run, pr, env)
+        return next_round(run, pr.rstrip("/").rsplit("/", 1)[-1], env)
     except (KeyError, ValueError, subprocess.CalledProcessError) as error:
         print(f"::warning::Could not count the rounds, so the work waits: {error}")
-        return 0
-    return done + 1 if done < ROUNDS else SPENT
+        return 0, ""
 
 
 def own_push(git: Run, branch: str) -> str:
@@ -571,8 +675,8 @@ def settle(run: Run, pr: str, outcome: str, env: Env, now: float | None = None) 
     note that it stopped would be false. A draft the lead left at done is
     marked ready, through the gate the lead's own `gh pr ready` passes, or
     asked with its reason. Whether it said on the PR what comes next: that
-    the work goes on, or, when it went on ROUNDS times and is still not
-    done, what the user can do with work that large.
+    the work goes on, or, when it stopped moving or used its rounds, what
+    the user can do with it.
     """
     if env.get("WAITING", ""):
         # Stopped at the usage limit: claude-job-retry starts it again once
@@ -588,29 +692,42 @@ def settle(run: Run, pr: str, outcome: str, env: Env, now: float | None = None) 
     if not found.get("isDraft", True):
         run("gh", "pr", "edit", pr, "--body", with_status(text, "done"))
         return False
-    again = go_on(run, pr, outcome, env, time.time() if now is None else now)
+    again, mark = go_on(run, pr, outcome, env, time.time() if now is None else now)
     if again > 0:
-        note = (
-            f"@{BOT} continue\n\n{AUTO}\nThe job's time ran out with work left, so the work goes on in a new "
-            f"job by itself, {again} of {ROUNDS} in a row. [Job run]({url})"
-        )
+        note = continue_note(
+            again, mark, "The job's time ran out with work left, so the work goes on in a new job by itself",
+        ) + f" [Job run]({url})"
         run("gh", "pr", "comment", pr, "--body", note)
         return True
     # Work that does not go on by itself waits for the owner, so asked, which
     # claude-job-queue leaves alone: stopped is the lead's word alone.
     status = "asked: " + ("the job's time ran out" if outcome == "success" else outcome)
-    if again == SPENT:
-        status = f"asked: not done after {ROUNDS} jobs in a row"
+    if again in (SPENT, STUCK):
+        status = "asked: " + gave_up(again)
     if again == IDLE:
         status = "asked: ended early with nothing committed"
     run("gh", "pr", "edit", pr, "--body", with_status(text, status))
-    if again in (IDLE, SPENT):
-        run("gh", "pr", "comment", pr, "--body", idle_note(env, url) if again == IDLE else spent_note(url))
+    if again in (IDLE, SPENT, STUCK):
+        run("gh", "pr", "comment", pr, "--body", idle_note(env, url) if again == IDLE else spent_note(url, again))
         return True
     if outcome == "success":
         note = f"Stopped with work left: the job's time ran out. Comment `@{BOT} continue` to go on. [Job run]({url})"
         run("gh", "pr", "comment", pr, "--body", note)
     return False
+
+
+def continue_note(again: int, mark: str, why: str) -> str:
+    """The comment that continues a PR, in its round again of ROUNDS."""
+    last = LAST if again == ROUNDS else ""
+    marks = f"{AUTO}\n{mark}" if mark else AUTO
+    return f"@{BOT} continue\n\n{marks}\n{why}, {again} of {ROUNDS} in all.{last}"
+
+
+def gave_up(again: int) -> str:
+    """Why work that went on by itself waits now, SPENT or STUCK."""
+    if again == STUCK:
+        return f"nothing moved in the last {IDLE_ROUNDS} jobs"
+    return f"not done after {ROUNDS} jobs"
 
 
 def idle_note(env: Env, url: str) -> str:
@@ -634,29 +751,44 @@ def idle_note(env: Env, url: str) -> str:
     )
 
 
-def spent_note(url: str) -> str:
-    """What the PR is told when the work went on ROUNDS times and is still not done."""
+def spent_note(url: str, again: int) -> str:
+    """What the PR is told when the work stopped moving, or went on ROUNDS
+    times and is still not done.
+    """
+    said = (
+        f"the last {IDLE_ROUNDS} jobs it went on in by itself moved nothing: no commit, no check turned green and "
+        "no step of Next done"
+        if again == STUCK else f"the work went on by itself {ROUNDS} times and is still not done"
+    )
     return (
-        f"Stopped with work left: the work went on by itself {ROUNDS} times in a row and is still not done, "
-        "so it waits for you. Work that takes this long is more than one PR can carry here. Comment "
+        f"Stopped with work left: {said}, so it waits for you. Comment "
         f"`@{BOT} continue` to give it another round; or `@{BOT}` asking to split what is left into "
         "parts, each a PR of its own; or take it to a session on your own machine, after removing the working "
         f"labels from this PR and its issue. [Job run]({url})"
     )
 
 
-def spent(number: str, env: Env, run: Run = sh) -> int:
-    """claude-job-queue's end for a draft it continued ROUNDS times: asked,
-    and the note of what the owner can do, once. 0 always: the queue goes on.
+def resume(number: str, why: str, env: Env, run: Run = sh) -> int:
+    """claude-job-queue's: continue a draft left with work, or ask the owner
+    when it stopped moving or used its rounds. Prints which, `continued`,
+    `asked` or `left`, last.
     """
     repo = env["GITHUB_REPOSITORY"]
     found = json.loads(run("gh", "pr", "view", number, "-R", repo, "--json", "body") or "{}")
     text = found.get("body") or ""
     if not LEFT.search(text):
+        print("left")
+        return 0
+    again, mark = next_round(run, number, env)
+    if again > 0:
+        note = continue_note(again, mark, f"{why}, and a runner is free, so the work goes on by itself")
+        run("gh", "api", f"repos/{repo}/issues/{number}/comments", "-f", f"body={note}")
+        print("continued")
         return 0
     url = env.get("RUN_URL") or f"{env['GITHUB_SERVER_URL']}/{repo}/actions/runs/{env['GITHUB_RUN_ID']}"
-    run("gh", "pr", "edit", number, "-R", repo, "--body", with_status(text, f"asked: not continued after {ROUNDS} jobs in a row"))
-    run("gh", "pr", "comment", number, "-R", repo, "--body", spent_note(url))
+    run("gh", "pr", "edit", number, "-R", repo, "--body", with_status(text, "asked: " + gave_up(again)))
+    run("gh", "pr", "comment", number, "-R", repo, "--body", spent_note(url, again))
+    print("asked")
     return 0
 
 
@@ -846,11 +978,11 @@ def finish_checkout(env: Env, run: Run) -> str:  # noqa: C901
 
 
 def cli(argv: list[str], env: Env = os.environ, run: Run = sh) -> int:
-    """`spent <number>` for the queue, or the job's end with no arguments."""
-    if len(argv) == 2 and argv[0] == "spent" and argv[1].isdigit():  # noqa: PLR2004  (the command and its number)
-        return spent(argv[1], env, run)
+    """`go-on <number> <why>` for the queue, or the job's end with no arguments."""
+    if len(argv) == 3 and argv[0] == "go-on" and argv[1].isdigit():  # noqa: PLR2004  (the command, number and why)
+        return resume(argv[1], argv[2], env, run)
     if argv:
-        print("usage: claude-job-finish [spent <number>]", file=sys.stderr)
+        print("usage: claude-job-finish [go-on <number> <why>]", file=sys.stderr)
         return 2
     return main(env, run)
 

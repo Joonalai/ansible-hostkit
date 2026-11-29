@@ -56,13 +56,19 @@ flowchart LR
   restart kills the job in progress.
 - **Slots, not repositories, are the unit.** Every repository has `runners`
   slots, and each slot has its own unit, registration, ports and rules.
-- **The work runners are a cap on work in progress.** Past as many of the
-  bot's drafts in work as the repository has work runners, a newly
-  labelled issue is labelled `<bot>:queued` and waits. When a job ends, or
-  on the shared workflow's schedule, a stopped draft goes on, or the next
-  queued issue starts: those with the entry's `priority_labels` first,
-  then in the order they were queued. A comment on work that exists is
-  never held.
+- **The work runners are a cap on work in progress.** Past as many drafts
+  the bot can still finish as the repository has work runners, working or
+  stopped with rounds left, a newly labelled issue is labelled
+  `<bot>:queued` and waits. Ready pull requests and those that wait for
+  the owner hold nothing. When a job ends, or on the shared workflow's
+  schedule, a stopped draft goes on, or the next queued issue starts:
+  those with the entry's `priority_labels` first, then in the order they
+  were queued. A comment on work that exists is never held.
+- **A draft goes on while it moves.** Two continued jobs in a row with no
+  new commit, no check turned green and no next step done hand it to the
+  owner. One that moves goes on at most eight times, and on the last the
+  lead makes ready what stands on its own and proposes issues for the
+  rest. A comment from the allow-list starts the count again.
 - **The preview is the executor's.** A repository whose entry names an
   [`executor`](executor.md) instance has each slot registered as its
   caller, and a job brings the checkout up there with `stack up`.

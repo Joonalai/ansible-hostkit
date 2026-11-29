@@ -29,8 +29,11 @@ class Gh(list[tuple[str, ...]]):
         firsts: Iterable[str] = (),
         refusal: str = "",
         earlier: str = "",
+        head: str = "a1",
+        checks: Iterable[dict[str, str]] | None = (),
     ) -> None:
         super().__init__()
+        self.head, self.checks = head, None if checks is None else list(checks)
         self.firsts, self.refusal, self.earlier = list(firsts), refusal, earlier
         self.comments, self.notes, self.graph = list(comments), list(notes), None if graph is None else list(graph)
         self.checkout, self.pr, self.draft_ok, self.body, self.draft = checkout, pr, draft_ok, body, draft
@@ -61,6 +64,10 @@ class Gh(list[tuple[str, ...]]):
             return json.dumps({"jobs": [{"id": 5, "runner_name": "other"}, {"id": 6, "runner_name": "slot-1"}]})
         if argv[1] == "api" and argv[2].endswith("/annotations"):
             return json.dumps([{"message": note} for note in self.notes])
+        if argv[1:3] == ("pr", "view") and "headRefOid,body,statusCheckRollup" in argv:
+            if self.checks is None:
+                raise subprocess.CalledProcessError(1, argv, stderr="HTTP 502")
+            return json.dumps({"headRefOid": self.head, "body": self.body, "statusCheckRollup": self.checks})
         if argv[1:3] == ("pr", "view"):
             return json.dumps({"body": self.body, "isDraft": self.draft})
         if argv[1:3] == ("pr", "create"):
@@ -835,51 +842,6 @@ def test_a_ready_pr_not_at_working_is_left_as_it_is(checkout: Path, status: str)
     assert not gh.called("gh", "pr", "comment")
 
 
-SPENT_ENV = {"GITHUB_REPOSITORY": "o/r", "GITHUB_SERVER_URL": "https://github.com", "GITHUB_RUN_ID": "42"}
-
-
-def test_spent_asks_the_owner_of_a_stopped_draft_once(checkout: Path) -> None:
-    gh = Gh(checkout, body="Closes #3\n\nLevel: claude:full · Status: stopped: out of turns\nNext: tester")
-
-    assert job_finish.cli(["spent", "7"], SPENT_ENV, run=gh) == 0
-
-    edit = gh.called("gh", "pr", "edit")
-    assert edit == [(
-        "gh", "pr", "edit", "7", "-R", "o/r", "--body",
-        "Closes #3\n\nLevel: claude:full · Status: asked: not continued after 4 jobs in a row\nNext: tester",
-    )]
-    comments = gh.called("gh", "pr", "comment")
-    assert len(comments) == 1
-    assert comments[0][:5] == ("gh", "pr", "comment", "7", "-R")
-    assert comments[0][-1] == job_finish.spent_note("https://github.com/o/r/actions/runs/42")
-
-
-@pytest.mark.parametrize("status", ["asked: not continued after 4 jobs in a row", "done"])
-def test_spent_leaves_a_draft_no_longer_left_alone(checkout: Path, status: str) -> None:
-    gh = Gh(checkout, body=f"Level: claude:full · Status: {status}")
-
-    assert job_finish.cli(["spent", "7"], SPENT_ENV, run=gh) == 0
-
-    assert not gh.called("gh", "pr", "edit")
-    assert not gh.called("gh", "pr", "comment")
-
-
-def test_spent_links_the_run_url_it_is_given(checkout: Path) -> None:
-    gh = Gh(checkout, body="Status: working")
-
-    job_finish.cli(["spent", "7"], {**SPENT_ENV, "RUN_URL": "https://example.com/run"}, run=gh)
-
-    assert "(https://example.com/run)" in gh.called("gh", "pr", "comment")[0][-1]
-
-
-@pytest.mark.parametrize("argv", [["spent"], ["spent", "x"], ["other", "7"]])
-def test_finish_refuses_arguments_it_does_not_know(checkout: Path, argv: list[str]) -> None:
-    gh = Gh(checkout)
-
-    assert job_finish.cli(argv, SPENT_ENV, run=gh) == 2
-    assert list(gh) == []
-
-
 ALLOWED, BOT = "11", "99"
 WORKING_BODY = "Closes #3\n\nLevel: claude:full · Status: working\nNext: tester"
 
@@ -895,13 +857,17 @@ def going_on(outcome: str = "success", minutes_ago: int = 90, minutes: int = 100
     }
 
 
-def auto(n: int = 1) -> list[str]:
-    return [f"{BOT} true"] * n
+def said(user: str, body: str = "a note") -> str:
+    return json.dumps([user, body])
+
+
+def auto(n: int = 1, mark: str = "") -> list[str]:
+    return [said(BOT, f"@claude continue\n\n{job_finish.AUTO}\n{mark}\n")] * n
 
 
 @pytest.mark.parametrize("outcome", ["success", "failure"])
 def test_work_left_working_at_the_jobs_time_goes_on_by_itself(checkout: Path, outcome: str) -> None:
-    gh = Gh(checkout, pr=PR_URL, body=WORKING_BODY, comments=[f"{ALLOWED} false", f"{BOT} false"])
+    gh = Gh(checkout, pr=PR_URL, body=WORKING_BODY, comments=[said(ALLOWED), said(BOT)])
 
     job_finish.main(going_on(outcome), run=gh)
 
@@ -909,27 +875,30 @@ def test_work_left_working_at_the_jobs_time_goes_on_by_itself(checkout: Path, ou
     note = gh.called("gh", "pr", "comment", PR_URL)[-1][-1]
     assert note.startswith("@claude continue\n")
     assert job_finish.AUTO in note
-    assert "1 of 4" in note
+    assert "1 of 8 in all." in note
+    assert job_finish.LAST not in note
+    assert job_finish.recorded(note) == job_finish.State("a1", job_finish.digest("tester"), frozenset())
     (listed,) = gh.called("gh", "api", "repos/o/r/issues/7/comments")
     assert "--paginate" in listed
 
 
 def test_the_rounds_count_since_someone_allowed_last_commented(checkout: Path) -> None:
-    comments = [*auto(4), f"{ALLOWED} false", *auto(3)]
+    comments = [*auto(8), said(ALLOWED), *auto(7)]
     gh = Gh(checkout, pr=PR_URL, body=WORKING_BODY, comments=comments)
 
     job_finish.main(going_on(), run=gh)
 
-    assert "4 of 4" in gh.called("gh", "pr", "comment", PR_URL)[-1][-1]
+    note = gh.called("gh", "pr", "comment", PR_URL)[-1][-1]
+    assert "8 of 8 in all." in note and job_finish.LAST in note
 
 
 def test_after_its_rounds_the_work_is_asked_of_someone(checkout: Path) -> None:
-    gh = Gh(checkout, pr=PR_URL, body=WORKING_BODY, comments=[f"{ALLOWED} false", *auto(4)])
+    gh = Gh(checkout, pr=PR_URL, body=WORKING_BODY, comments=[said(ALLOWED), *auto(8)])
 
     job_finish.main(going_on(), run=gh)
 
     (edit,) = gh.called("gh", "pr", "edit", PR_URL)
-    assert "Status: asked: not done after 4 jobs in a row" in edit[edit.index("--body") + 1]
+    assert "Status: asked: not done after 8 jobs" in edit[edit.index("--body") + 1]
     (note,) = gh.called("gh", "pr", "comment", PR_URL)
     assert job_finish.AUTO not in note[-1]
     assert "parts" in note[-1] and "removing the working labels" in note[-1]
@@ -938,16 +907,16 @@ def test_after_its_rounds_the_work_is_asked_of_someone(checkout: Path) -> None:
 def test_a_failed_job_after_its_rounds_says_only_what_the_user_can_do(checkout: Path) -> None:
     (checkout / "new.py").write_text("x = 1\n")
     subprocess.run(["git", "-C", str(checkout), "switch", "-q", "-c", "feat/3-thing"], check=True)
-    gh = Gh(checkout, pr=PR_URL, body=WORKING_BODY, comments=[f"{ALLOWED} false", *auto(4)])
+    gh = Gh(checkout, pr=PR_URL, body=WORKING_BODY, comments=[said(ALLOWED), *auto(8)])
 
     job_finish.main(going_on("failure"), run=gh)
 
     (note,) = gh.called("gh", "pr", "comment", PR_URL)
-    assert note[-1].startswith("Stopped with work left: the work went on by itself 4 times")
+    assert note[-1].startswith("Stopped with work left: the work went on by itself 8 times")
 
 
 def test_anothers_comment_does_not_reset_the_rounds(checkout: Path) -> None:
-    gh = Gh(checkout, pr=PR_URL, body=WORKING_BODY, comments=[*auto(3), "12345 false", *auto(1)])
+    gh = Gh(checkout, pr=PR_URL, body=WORKING_BODY, comments=[*auto(7), said("12345"), *auto(1)])
 
     job_finish.main(going_on(), run=gh)
 
@@ -1237,3 +1206,151 @@ def test_a_lead_idle_in_every_related_repository_too_waits(checkout: Path, sibli
     assert not job_finish.idle(gh, env, time.time())
     committed_before(sibling, 120)
     assert job_finish.idle(gh, env, time.time())
+
+
+def mark(head: str = "a1", step: str = "tester", green: Iterable[str] = (), idle: int = 0) -> str:
+    return job_finish.State(head, job_finish.digest(step), frozenset(map(job_finish.digest, green)), idle).mark()
+
+
+def check(name: str = "unit", conclusion: str = "SUCCESS", workflow: str = "Tests") -> dict[str, str]:
+    return {"workflowName": workflow, "name": name, "conclusion": conclusion}
+
+
+def go(checkout: Path, earlier: str, checks: Iterable[dict[str, str]] | None = ()) -> tuple[Gh, str]:
+    gh = Gh(checkout, pr=PR_URL, body=WORKING_BODY, comments=auto(1, earlier), checks=checks)
+    job_finish.main({**going_on(), "GITHUB_WORKFLOW": "Claude"}, run=gh)
+    return gh, gh.called("gh", "pr", "comment", PR_URL)[-1][-1]
+
+
+def test_one_job_that_moved_nothing_still_goes_on_and_is_counted(checkout: Path) -> None:
+    _, note = go(checkout, mark())
+
+    assert job_finish.AUTO in note
+    assert " idle=1 -->" in note
+
+
+def test_two_jobs_in_a_row_that_moved_nothing_hand_the_work_to_the_owner(checkout: Path) -> None:
+    gh, note = go(checkout, mark(idle=1))
+
+    (edit,) = gh.called("gh", "pr", "edit", PR_URL)
+    assert "Status: asked: nothing moved in the last 2 jobs" in edit[edit.index("--body") + 1]
+    assert job_finish.AUTO not in note
+    assert "moved nothing" in note
+
+
+@pytest.mark.parametrize(
+    ("earlier", "checks"),
+    [
+        (mark(head="b2", idle=1), []),
+        (mark(step="engineer", idle=1), []),
+        (mark(idle=1), [check()]),
+    ],
+    ids=["a new commit", "the Next step done", "a check turned green"],
+)
+def test_a_job_that_moved_something_goes_on_with_the_count_cleared(
+    checkout: Path, earlier: str, checks: list[dict[str, str]],
+) -> None:
+    _, note = go(checkout, earlier, checks=checks)
+
+    assert job_finish.AUTO in note
+    assert " idle=0 -->" in note
+
+
+@pytest.mark.parametrize(
+    "checks",
+    [[check(conclusion="FAILURE")], [check(workflow="Claude")], [check()]],
+    ids=["red", "the job's own", "green already"],
+)
+def test_a_check_that_did_not_turn_green_moves_nothing(checkout: Path, checks: list[dict[str, str]]) -> None:
+    earlier = mark(green=["Tests/unit"] if checks == [check()] else [], idle=1)
+
+    gh, _ = go(checkout, earlier, checks=checks)
+
+    assert "nothing moved" in gh.called("gh", "pr", "edit", PR_URL)[0][-1]
+
+
+def test_a_check_seen_green_at_this_head_stays_seen(checkout: Path) -> None:
+    _, note = go(checkout, mark(green=["Tests/unit"]), checks=[check(conclusion="")])
+
+    found = job_finish.recorded(note)
+    assert found is not None and found.green == {job_finish.digest("Tests/unit")}
+
+
+@pytest.mark.parametrize(("idle_before", "goes_on"), [(0, True), (1, False)])
+def test_a_pr_that_cannot_be_read_counts_as_nothing_moved(checkout: Path, idle_before: int, goes_on: bool) -> None:
+    _, note = go(checkout, mark(idle=idle_before), checks=None)
+
+    assert (job_finish.AUTO in note) is goes_on
+
+
+GO_ON_ENV = {
+    "GITHUB_REPOSITORY": "o/r",
+    "GITHUB_SERVER_URL": "https://github.com",
+    "GITHUB_RUN_ID": "42",
+    "CLAUDE_ALLOWED_IDS": f"[{ALLOWED}]",
+    "CLAUDE_APP_BOT_ID": BOT,
+}
+STOPPED_BODY = "Closes #3\n\nLevel: claude:full · Status: stopped: out of turns\nNext: tester"
+
+
+def resume(gh: Gh, env: dict[str, str] = GO_ON_ENV) -> int:
+    return job_finish.cli(["go-on", "7", "It stopped with work left"], env, run=gh)
+
+
+def test_go_on_continues_a_draft_left_with_work(checkout: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    gh = Gh(checkout, body=STOPPED_BODY)
+
+    assert resume(gh) == 0
+
+    (posted,) = [call for call in gh if "-f" in call and call[2] == "repos/o/r/issues/7/comments"]
+    assert posted[-1].startswith(f"body=@claude continue\n\n{job_finish.AUTO}\n")
+    assert "It stopped with work left, and a runner is free" in posted[-1]
+    assert capsys.readouterr().out.splitlines()[-1] == "continued"
+    assert not gh.called("gh", "pr", "edit")
+
+
+@pytest.mark.parametrize(
+    ("comments", "status"),
+    [(auto(8), "asked: not done after 8 jobs"), (auto(1, mark(idle=1)), "asked: nothing moved in the last 2 jobs")],
+    ids=["out of rounds", "stopped moving"],
+)
+def test_go_on_asks_the_owner_once(
+    checkout: Path, comments: list[str], status: str, capsys: pytest.CaptureFixture[str],
+) -> None:
+    gh = Gh(checkout, body=STOPPED_BODY, comments=comments)
+
+    assert resume(gh) == 0
+
+    assert gh.called("gh", "pr", "edit") == [(
+        "gh", "pr", "edit", "7", "-R", "o/r", "--body", f"Closes #3\n\nLevel: claude:full · Status: {status}\nNext: tester",
+    )]
+    (note,) = gh.called("gh", "pr", "comment")
+    assert note[:5] == ("gh", "pr", "comment", "7", "-R")
+    assert "(https://github.com/o/r/actions/runs/42)" in note[-1]
+    assert capsys.readouterr().out.splitlines()[-1] == "asked"
+
+
+@pytest.mark.parametrize("status", ["asked: a choice", "done"])
+def test_go_on_leaves_a_draft_with_no_work_left_alone(checkout: Path, status: str) -> None:
+    gh = Gh(checkout, body=f"Level: claude:full · Status: {status}")
+
+    assert resume(gh) == 0
+
+    assert not gh.called("gh", "pr", "edit")
+    assert not gh.called("gh", "pr", "comment")
+
+
+def test_go_on_links_the_run_url_it_is_given(checkout: Path) -> None:
+    gh = Gh(checkout, body="Status: working", comments=auto(8))
+
+    resume(gh, {**GO_ON_ENV, "RUN_URL": "https://example.com/run"})
+
+    assert "(https://example.com/run)" in gh.called("gh", "pr", "comment")[0][-1]
+
+
+@pytest.mark.parametrize("argv", [["go-on"], ["go-on", "x", "why"], ["go-on", "7"], ["spent", "7"]])
+def test_finish_refuses_arguments_it_does_not_know(checkout: Path, argv: list[str]) -> None:
+    gh = Gh(checkout)
+
+    assert job_finish.cli(argv, GO_ON_ENV, run=gh) == 2
+    assert list(gh) == []
