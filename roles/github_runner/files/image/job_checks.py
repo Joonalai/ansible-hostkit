@@ -26,9 +26,10 @@ their runs. The lead then ends its job stopped, the queue continues it,
 and the next job waits for the checks again: while the PR's newest ask
 names the head with no `rerun-done` mark after it, waiting first waits
 for that mark, LIMIT in all, since the queue may start the next job
-before the rerun job has run. A head with a mark already gets no second
-ask, and the second failure is the owner's. Before this
-each flaky test waited for the owner, often overnight.
+before the rerun job has run. A head asked about gets no second ask, and
+the second failure is the owner's, unless the `rerun-done` mark says none
+could be rerun: that spent nothing, and the lead may ask again. Before
+this each flaky test waited for the owner, often overnight.
 
 The lead does not rerun anything itself: rerunning needs Actions: write,
 which on the App's token, held by the lead for the whole job, would rerun
@@ -38,8 +39,11 @@ on every open PR of the App's bot, since the job started on an issue
 knows no PR, or on the one numbered, after the `claude` job, which runs no Claude and none of the PR's
 code. It reruns with that job's own GITHUB_TOKEN, passed as RERUN_TOKEN,
 and only when the PR's newest `rerun-asked` comment is the App's bot's,
-at the PR's head, with no `rerun-done` mark at that head yet; and of the
-runs it names, only those at the head, on `pull_request`, that failed.
+at the PR's head, with no `rerun-done` mark at that head since, and none
+at all that reran something; and of the runs it names, only those at the
+head, on `pull_request`, that failed, were cancelled or timed out. A failed
+one has its failed jobs rerun, and the others are rerun whole, which is
+sure to include the job that was cut off.
 It ends with one comment with the `rerun-done` mark, and always exits 0:
 a rerun it could not make leaves the next lead a failure it sees as
 before.
@@ -140,6 +144,10 @@ SHOWN = 5
 ASKED = f"<!-- {BOT}:rerun-asked "
 REDONE = f"<!-- {BOT}:rerun-done "
 RUN_LINK = re.compile(r"/actions/runs/(\d+)")
+# What the rerun-done mark says in place of the runs when it reran none.
+NOTHING = "none could be"
+# The conclusions a run is rerun for.
+RERUNNABLE = ("failure", "cancelled", "timed_out")
 
 ASKING = [("issues/{n}/comments", "created_at"), ("pulls/{n}/reviews", "submitted_at"), ("pulls/{n}/comments", "created_at")]
 
@@ -519,15 +527,34 @@ def bodies(number: str, repo: str, run: Run = sh) -> list[tuple[str, str, str]]:
     return found
 
 
+def rerun_of(sha: str, comments: list[tuple[str, str, str]]) -> list[str]:
+    """The links of the rerun-done marks at the sha that reran something."""
+    return [url for _, url, body in comments if f"{REDONE}{sha} -->" in body and NOTHING not in body]
+
+
+def used(sha: str, comments: list[tuple[str, str, str]]) -> str | None:
+    """The link of the comment that used up the head's one rerun, or None:
+    a rerun-done mark that reran something, or an ask not yet answered. An
+    ask answered with nothing rerun used up nothing.
+    """
+    reran = rerun_of(sha, comments)
+    if reran:
+        return reran[0]
+    asks = [at for at, (_, _, body) in enumerate(comments) if f"{ASKED}{sha} -->" in body]
+    if asks and not any(f"{REDONE}{sha} -->" in body for _, _, body in comments[asks[-1] + 1:]):
+        return comments[asks[-1]][1]
+    return None
+
+
 def ask_rerun(number: str, repo: str, checks: list[Check], run: Run = sh) -> None:
     """Ask the workflow's rerun job for the failed checks' runs, once per
     head sha, and print what the lead does next.
     """
     sha = head_of(number, repo, run)
-    earlier = [url for _, url, body in bodies(number, repo, run) if f"{ASKED}{sha} -->" in body or f"{REDONE}{sha} -->" in body]
-    if earlier:
+    earlier = used(sha, bodies(number, repo, run))
+    if earlier is not None:
         print(
-            f"A rerun was asked for at {sha[:7]} already: {earlier[0]}, and what fails after it is not rerun "
+            f"A rerun was asked for at {sha[:7]} already: {earlier}, and what fails after it is not rerun "
             "again: it is the owner's. Set `Status: asked: <the check>`, linking that comment and the failure below.\n",
         )
         return
@@ -564,29 +591,36 @@ def rerun_made(number: str, repo: str, env: Mapping[str, str], run: Run = sh) ->
         raise Unreadable("no CLAUDE_APP_BOT_ID or RERUN_TOKEN in the environment")
     sha = head_of(number, repo, run)
     comments = bodies(number, repo, run)
-    asks = [(user, body) for user, _, body in comments if ASKED in body]
-    if not asks or asks[-1][0] != bot or f"{ASKED}{sha} -->" not in asks[-1][1]:
+    asks = [(at, user, body) for at, (user, _, body) in enumerate(comments) if ASKED in body]
+    if not asks or asks[-1][1] != bot or f"{ASKED}{sha} -->" not in asks[-1][2]:
         print(f"#{number}: no rerun asked for by the bot at {sha[:7]}.")
         return []
-    if any(f"{REDONE}{sha} -->" in body for _, _, body in comments):
+    at, _, ask = asks[-1]
+    answered = any(f"{REDONE}{sha} -->" in body for _, _, body in comments[at + 1:])
+    if answered or rerun_of(sha, comments):
         print(f"#{number}: the rerun at {sha[:7]} was made already.")
         return []
     reran = []
-    for run_id in dict.fromkeys(RUN_LINK.findall(asks[-1][1])):
+    for run_id in dict.fromkeys(RUN_LINK.findall(ask)):
         done = run("gh", "api", f"repos/{repo}/actions/runs/{run_id}", "--jq", "{head_sha, event, conclusion, html_url}")
         try:
             info = json.loads(done.stdout)
         except ValueError:
             info = {}
-        if done.returncode or (info.get("head_sha"), info.get("event"), info.get("conclusion")) != (sha, "pull_request", "failure"):
-            print(f"::warning::Run {run_id} is not a failed pull_request run at {sha[:7]}, so it is not rerun.")
+        conclusion = info.get("conclusion")
+        if done.returncode or (info.get("head_sha"), info.get("event")) != (sha, "pull_request") or conclusion not in RERUNNABLE:
+            print(
+                f"::warning::Run {run_id} is not a failed, cancelled or timed out pull_request run at {sha[:7]}, "
+                "so it is not rerun.",
+            )
             continue
-        made = run("gh", "run", "rerun", run_id, "--failed", "-R", repo, token=token)
+        failed_only = ["--failed"] if conclusion == "failure" else []
+        made = run("gh", "run", "rerun", run_id, *failed_only, "-R", repo, token=token)
         if made.returncode:
             print(f"::warning::Run {run_id} could not be rerun: {(made.stderr or made.stdout).strip()[:300]}")
             continue
         reran.append(str(info.get("html_url") or run_id))
-    said = " ".join(reran) if reran else "none could be"
+    said = " ".join(reran) if reran else NOTHING
     body = f"{REDONE}{sha} -->\nReran the failed jobs at {sha[:7]}: {said}."
     posted = run("gh", "api", f"repos/{repo}/issues/{number}/comments", "-f", f"body={body}")
     if posted.returncode:

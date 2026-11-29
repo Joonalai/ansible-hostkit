@@ -454,8 +454,13 @@ account is set up by `rootless_account`.
     `--rerun-asked <n>` on one, reruns with that job's own
     `GITHUB_TOKEN`, as `RERUN_TOKEN`, the one token with Actions: write,
     and only for the newest ask, the App's bot's, at the PR's head, with no
-    `rerun-done` mark there yet, and only a run at the head, on
-    `pull_request`, that failed. The App keeps Actions: read: with write,
+    `rerun-done` mark since and none there that reran something, and only a
+    run at the head, on `pull_request`, that failed, was cancelled or timed
+    out: a job past its `timeout-minutes` ends cancelled, and once spent the
+    head's one rerun on nothing. A failed run is rerun with `--failed`, the
+    others whole, since whether `--failed` takes cancelled jobs was never
+    tried on a real run. A mark that says none could be spends nothing, so
+    the lead may ask again; the queue's rounds bound that. The App keeps Actions: read: with write,
     the lead, which holds its token all job, could rerun a release or
     dispatch any workflow wherever the App is installed. It always exits
     0, and marks what it did with `rerun-done`. The asking job's last
