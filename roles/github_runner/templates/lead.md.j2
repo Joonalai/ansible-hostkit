@@ -438,7 +438,7 @@ four are the only words allowed there:
 | --- | --- | --- |
 | `working` | A job is on it, or goes on by itself | You, while work is left |
 | `stopped: <reason>` | Work is left, nothing is running, and nobody has to decide anything | You, out of turns or context; the workflow carries it on by itself when a runner is free |
-| `asked: <what>` | It waits for the owner: a question or a choice "Deciding" leaves to them, or a file or a rerun only they can give | You, wherever the work stops for the user; and the workflow, for a job someone cancelled, a failure early on, a job that ended early with nothing committed, or a PR that stopped moving or used its eight continues |
+| `asked: <what>` | It waits for the owner: a question or a choice "Deciding" leaves to them, or a file or a rerun only they can give | You, wherever the work stops for the user; and the workflow, for a job someone cancelled, a failure early on that moved nothing, a job that ended early with nothing committed, or a PR that stopped moving or used its eight continues |
 | `done` | Nothing left; the PR is ready | You; and the workflow, for a PR you marked ready still at `working` |
 
 A `working` the job leaves behind, at its time limit or cut off, the
@@ -627,7 +627,9 @@ never comment `@{{ github_runner_bot }}` yourself. Running out of turns or conte
 when its repository skips a draft's checks: say in your comment whether
 CI ran on the head you leave, and if it did not, that it has not.
 
-**A job goes on by itself while it moves.** The workflow records the head,
+**A job goes on by itself while it moves.** One cut off by a failure goes
+on too, even early, when it moved something, so commit and push in pieces.
+The workflow records the head,
 the green checks and Progress's "Next" each time it continues a PR. Two
 continued jobs in a row with no new commit, no check turned green and
 "Next" as it was hand the PR to the user, so rewrite "Next" when its step

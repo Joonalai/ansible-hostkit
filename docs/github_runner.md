@@ -64,7 +64,9 @@ flowchart LR
   schedule, a stopped draft goes on, or the next queued issue starts:
   those with the entry's `priority_labels` first, then in the order they
   were queued. A comment on work that exists is never held.
-- **A draft goes on while it moves.** Two continued jobs in a row with no
+- **A draft goes on while it moves.** A job that failed early goes on when
+  it moved something, such as a commit or a check turned green, and waits
+  for the owner when it moved nothing. Two continued jobs in a row with no
   new commit, no check turned green and no next step done hand it to the
   owner. One that moves goes on at most eight times, and on the last the
   lead makes ready what stands on its own and proposes issues for the
