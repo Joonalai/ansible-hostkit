@@ -541,7 +541,10 @@ def test_the_rerun_job_reruns_what_the_bot_asked_at_the_head_with_its_own_token(
 
 @pytest.mark.parametrize(
     "info",
-    [run_info(sha=OLD), run_info(event="push"), run_info(event="workflow_dispatch"), run_info(conclusion="success"), None],
+    [
+        run_info(sha=OLD), run_info(event="push"), run_info(event="workflow_dispatch"), run_info(conclusion="success"),
+        run_info(sha=OLD, conclusion="cancelled"), None,
+    ],
 )
 def test_the_rerun_job_reruns_only_a_failed_pull_request_run_at_the_head(info: dict[str, str] | None) -> None:
     github = Rerun([comment(ask())], runs={} if info is None else {"11": info})
@@ -566,6 +569,54 @@ def test_the_rerun_job_does_nothing_without_a_fresh_ask_of_the_bots(comments: li
     assert job_checks.main(["--rerun-asked", "3"], ASKED_ENV, run=github) == 0
     assert github.reran() == []
     assert github.posted() == []
+
+
+@pytest.mark.parametrize("conclusion", ["cancelled", "timed_out"])
+def test_the_rerun_job_reruns_a_run_cut_off_whole(conclusion: str) -> None:
+    github = Rerun([comment(ask())], runs={"11": run_info(conclusion=conclusion)})
+    assert job_checks.main(["--rerun-asked", "3"], ASKED_ENV, run=github) == 0
+    assert ("gh", "run", "rerun", "11", "-R", REPO) in github.calls
+    assert github.tokens == ["ghs_workflow"]
+
+
+def redone(said: str, n: int = 2) -> str:
+    return comment(f"<!-- claude:rerun-done {HEAD} -->\nReran the failed jobs at {HEAD[:7]}: {said}.", n=n)
+
+
+def test_an_ask_that_reran_nothing_leaves_the_head_to_ask_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    github = Rerun([comment(ask()), redone("none could be")])
+    assert checks_main(github, monkeypatch, "3", "--rerun") == 1
+    [body] = github.posted()
+    assert body.startswith(f"<!-- claude:rerun-asked {HEAD} -->\n")
+
+
+@pytest.mark.parametrize(
+    "comments",
+    [
+        [comment(ask()), redone(f"{RUNS}/11")],
+        [comment(ask()), redone("none could be"), comment(ask(), n=3)],
+        [comment(ask()), redone("none could be"), comment(ask(), n=3), redone(f"{RUNS}/11", n=4)],
+    ],
+    ids=["reran", "asked again, not answered", "reran on the second ask"],
+)
+def test_a_used_or_pending_rerun_is_not_asked_again(comments: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    github = Rerun(comments)
+    assert checks_main(github, monkeypatch, "3", "--rerun") == 1
+    assert github.posted() == []
+
+
+def test_the_rerun_job_makes_an_ask_that_follows_one_that_reran_nothing() -> None:
+    github = Rerun([comment(ask()), redone("none could be"), comment(ask(), n=3)])
+    assert job_checks.main(["--rerun-asked", "3"], ASKED_ENV, run=github) == 0
+    assert github.reran() == ["11"]
+
+
+@pytest.mark.parametrize(("answered", "pending"), [(False, HEAD), (True, None)])
+def test_waiting_is_for_the_newest_ask_until_it_is_answered(answered: bool, pending: str | None) -> None:
+    comments = [comment(ask()), redone("none could be"), comment(ask(), n=3)]
+    if answered:
+        comments.append(redone("none could be", n=4))
+    assert job_checks.rerun_pending("3", REPO, ENV, Rerun(comments)) == pending
 
 
 def test_the_rerun_job_exits_0_when_a_rerun_fails(capsys: pytest.CaptureFixture[str]) -> None:
