@@ -41,8 +41,11 @@
       fine-grained personal access tokens on github.com, Settings > Developer
       settings, each for those repositories only:
 
-        read:  Contents: read, Pull requests: read, Issues: read
-        write: Contents: read and write, Pull requests: read and write
+        read:  Contents: read, Pull requests: read, Issues: read,
+               Actions: read, Commit statuses: read
+        write: Contents: read and write, Pull requests: read and write,
+               and where an entry says comments or labels, Issues: read
+               and write
 
       and nothing else, Workflows least of all. Then put both in the
       inventory's vault, for example:
@@ -74,12 +77,14 @@
       - item.executor | default('') is match('^([a-z][a-z0-9]{0,15})?$')
       - item.skills | default([]) is not string
       - item.skills | default([]) | difference(workbench_repo_skills) | length == 0
+      - item.comments | default(false) is boolean
+      - item.labels | default(false) is boolean
     fail_msg: >-
       {{ item }}: a repository wants a name of lowercase letters, digits and
       dashes, which becomes its container's and checkout's name, a
       repository as owner/name, and optionally packages, a list of Debian
-      package names, an executor instance's name, and skills, a list from
-      {{ workbench_repo_skills }}.
+      package names, an executor instance's name, skills, a list from
+      {{ workbench_repo_skills }}, and comments and labels as booleans.
     quiet: true
   loop: "{{ workbench_repositories }}"
   loop_control:
@@ -196,7 +201,8 @@
     workbench_gate_repos: >-
       {%- set repos = {} -%}
       {%- for repo in workbench_repositories -%}
-      {%- set entry = {'repo': repo.repo} -%}
+      {%- set entry = {'repo': repo.repo, 'comments': repo.comments | default(false),
+                       'labels': repo.labels | default(false)} -%}
       {%- if repo.workflows | default(false) and workbench_workflow_token | length > 0 -%}
       {%- set _ = entry.update({'workflow_token': workbench_gate_config_dir ~ '/workflow-token'}) -%}
       {%- endif -%}
@@ -869,6 +875,19 @@
   loop: "{{ workbench_gate_check.results }}"
   loop_control:
     label: "{{ item.item.name }}"
+
+- name: Say what the check of the write token leaves untried
+  when:
+    - not ansible_check_mode
+    - workbench_write_token | length > 0
+    - >-
+      workbench_repositories | selectattr('comments', 'defined') | selectattr('comments') | list | length > 0
+      or workbench_repositories | selectattr('labels', 'defined') | selectattr('labels') | list | length > 0
+  ansible.builtin.debug:
+    msg: >-
+      The write token's Issues permission is not checked: GitHub offers no
+      way to ask without writing. The first comment or label from a session
+      is the test.
 
 - name: Report the workbench
   ansible.builtin.debug:

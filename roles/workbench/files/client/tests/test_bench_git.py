@@ -1,3 +1,4 @@
+import io
 import json
 import socket
 import subprocess
@@ -159,3 +160,20 @@ def test_check_sends_only_the_action(checkout: dict[str, Path]) -> None:
     gate = Gate(checkout["origin"], say='{"push": true}\n')
     assert bench_git.main(["check"], connect=gate) == 0
     assert gate.calls[0] == (["check"], b"")
+
+
+def test_comment_sends_stdin_as_the_body(checkout: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    gate = Gate(checkout["origin"])
+    monkeypatch.setattr(bench_git.sys, "stdin", io.StringIO("@claude continue\n"))
+
+    assert bench_git.main(["comment", "12"], connect=gate) == 0
+
+    assert gate.calls == [(["comment", "12"], b'{"body": "@claude continue\\n"}')]
+
+
+def test_label_sends_the_change_and_the_name(checkout: dict[str, Path]) -> None:
+    gate = Gate(checkout["origin"])
+
+    assert bench_git.main(["label", "12", "add", "good first issue"], connect=gate) == 0
+
+    assert gate.calls == [(["label", "12", "add", "good first issue"], b"")]

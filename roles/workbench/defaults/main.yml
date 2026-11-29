@@ -56,6 +56,18 @@ workbench_git_email: ""
 #         - What its dev server needs here, what it may not touch.
 #       executor: stacks       # optional, the executor instance its stacks run on
 #       skills: [gpu-models]   # optional, from claude_team's files/repo_skills/
+#       comments: true         # optional: its sessions may comment, as the user
+#       labels: true           # optional: and put its labels on and take them off
+#
+# comments and labels, both off by default, let the repository's sessions
+# comment on its issues and PRs, and add and remove labels it already has,
+# through the gate. Know what that opens: a comment or a label from the user
+# is what starts the runner's jobs and overrides the bot's decisions, so a
+# session that can make either commands the bot with the user's authority,
+# and text in a file or a page can talk a session into it. The gate holds
+# comments to the forbidden patterns, refuses a hidden mark, creates no
+# label and allows 20 of the two together an hour per repository; that a
+# session does it only when asked is the rules' alone.
 #
 # instructions are how this box treats the repository, and go in the rules
 # every session reads, under the repository's own heading: the containers
@@ -155,11 +167,14 @@ workbench_browser_mcp:
 
 # Two fine-grained personal access tokens of the user's, each for the
 # workbench's repositories only, both in the vault:
-#   read   Contents: read, Pull requests: read, Issues: read. In the
-#          sessions' environment, for fetching, for reading the issues the
-#          user names and for reading the user's pending reviews.
-#   write  Contents: read and write, Pull requests: read and write. Readable
-#          by the gate alone.
+#   read   Contents: read, Pull requests: read, Issues: read, Actions:
+#          read, Commit statuses: read. In the sessions' environment, for
+#          fetching, for reading the issues the user names, the user's
+#          pending reviews, and CI's runs and their logs.
+#   write  Contents: read and write, Pull requests: read and write, and
+#          Issues: read and write where an entry says comments or labels.
+#          Readable by the gate alone, which creates, closes and edits no
+#          issue with it.
 # Neither gets Workflows, so no push through either can change a workflow.
 # A third, optional, does that for a repository whose entry in
 # workbench_repositories says `workflows: true`: Contents, Pull requests and
@@ -250,4 +265,5 @@ workbench_denied_tools:
   - "Bash(gh pr merge:*)"
   - "Bash(gh issue create:*)"
   - "Bash(gh issue comment:*)"
+  - "Bash(gh issue edit:*)"
   - "Bash(gh auth:*)"

@@ -200,6 +200,8 @@
             repo: example/app
             executor: stacks
             skills: [gpu-models]
+            comments: true
+            labels: true
           - name: lib
             repo: example/lib
             executor: far

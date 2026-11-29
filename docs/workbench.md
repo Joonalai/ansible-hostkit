@@ -40,8 +40,8 @@ flowchart LR
     C2 -->|its own socket only| GS
     K --> GA
     K --> GS
-    GA -->|checked pushes and PRs| G
-    GS -->|checked pushes and PRs| G
+    GA -->|checked writes| G
+    GS -->|checked writes| G
     C1 -->|fetch, read| G
     M -->|Requires| S
 ```
@@ -101,6 +101,15 @@ What the gate holds to:
   with `workflows: true` and only for a push that touches a workflow.
 - **The token is never an argument**, and the gate never runs git in the
   workbench's checkout.
+- **Comments and labels are opt-in per repository**, with `comments: true`
+  and `labels: true`. The gate writes only to an issue or PR of the
+  socket's repository. A comment matches no `workbench_forbidden` pattern
+  and holds no `<!--`, so a session cannot write the hidden marks the
+  runner's workflow goes by. A label is one the repository already has;
+  the gate creates none. The two share 20 an hour per repository, and each
+  is logged in the gate's journal. No comment is edited or deleted, no
+  review is submitted, so the user's pending review stays theirs, and no
+  issue is created, closed or edited.
 
 ## What the host must provide
 
@@ -125,9 +134,13 @@ The role also needs:
 - **A Claude subscription login** for the account, done once by a person,
   as [`claude_code`](claude_code.md) says.
 - **Two fine-grained tokens of the user's**, for the workbench's
-  repositories only. Read: Contents, Pull requests and Issues, read. Write:
-  Contents and Pull requests, read and write. Neither gets Workflows. A
-  third, optional, adds Workflows for the repositories that ask for it.
+  repositories only. Read: Contents, Pull requests, Issues, Actions and
+  Commit statuses, read. Write: Contents and Pull requests, read and write,
+  and Issues, read and write, where an entry says `comments` or `labels`.
+  The play cannot check that last one, since GitHub offers no way to ask
+  without writing: the first comment is the test.
+  Neither gets Workflows. A third, optional, adds Workflows for the
+  repositories that ask for it.
 - **A play of its own**, with the account as play vars, so `claude_code`
   installs for `bench` and not for its default account.
 
@@ -136,7 +149,18 @@ with a repository's secrets, since its branches are the repository's own.
 And read what it did not write: a pull request it tries or reviews may
 hold text aimed at it, while it holds the gate that pushes its own
 repositories. The rules and the `try` skill tell it to take such text as
-data; no check enforces that.
+data; no check enforces that. It reads CI's runs and their logs, which
+hold whatever a job printed.
+
+Where an entry says `comments` or `labels`, a session can also command a
+bot: a comment or a label from the user is what starts the runner's jobs
+and overrides its decisions, and the gate writes them as the user. The
+rules tell a session to do either only when asked; the gate holds what is
+written and how often, not why.
+
+A session reads CI with `gh run list` and `gh run view --log-failed`.
+`gh pr checks` may be refused, since a fine-grained token cannot read the
+Checks API.
 
 ## Variables
 
@@ -165,6 +189,8 @@ workbench_repositories:
     instructions: |        # optional, Markdown for its sessions
       - What its dev server needs here.
     executor: stacks       # optional: the executor instance of its stacks
+    comments: true         # optional: sessions may comment, as the user
+    labels: true           # optional: and add and remove its labels
 ```
 
 A repository that names an [`executor`](executor.md) instance is its

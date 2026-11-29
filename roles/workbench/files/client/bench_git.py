@@ -1,9 +1,11 @@
 #!/usr/bin/python3 -I
-"""Push the current branch, or open or edit its PR, through the gate.
+"""Push the current branch, open or edit its PR, comment or label, through the gate.
 
     bench-git push [--force]
     bench-git pr --title <title> [--body-file <file>]
     bench-git pr-edit <number> [--title <title>] [--body-file <file>]
+    bench-git comment <number> < body
+    bench-git label <number> add|remove <label>
     bench-git check
 
 Run in the workbench's container, in a checkout of its repository. The
@@ -12,7 +14,9 @@ which runs on the host as another account and checks what it is given; this
 only packs it up. The gate's socket is the repository's own, mounted into
 this container alone, so the gate knows the repository already: what
 crosses is the action, the branch checked out, and a git bundle of that
-branch or the PR's title and body as JSON.
+branch, the PR's title and body or a comment's body as JSON, or a label's
+name. comment and label work only where the repository's entry turns them
+on.
 
 --force replaces the branch on GitHub, but the gate allows it only while
 GitHub still has what the workbench itself last pushed there: a branch
@@ -128,6 +132,11 @@ def main(argv: list[str], connect: Callable[[], socket.socket] = connect) -> int
     edit.add_argument("number")
     edit.add_argument("--title")
     edit.add_argument("--body-file")
+    sub.add_parser("comment").add_argument("number")
+    label = sub.add_parser("label")
+    label.add_argument("number")
+    label.add_argument("change", choices=["add", "remove"])
+    label.add_argument("label")
     sub.add_parser("check")
     args = parser.parse_args(argv)
 
@@ -137,6 +146,11 @@ def main(argv: list[str], connect: Callable[[], socket.socket] = connect) -> int
         return gate("pr", current_branch(), data=text(args.title, args.body_file), connect=connect)
     if args.action == "pr-edit":
         return gate("pr-edit", args.number, data=text(args.title, args.body_file), connect=connect)
+    if args.action == "comment":
+        body = json.dumps({"body": sys.stdin.read()}, ensure_ascii=False).encode()
+        return gate("comment", args.number, data=body, connect=connect)
+    if args.action == "label":
+        return gate("label", args.number, args.change, args.label, connect=connect)
     return gate("check", connect=connect)
 
 

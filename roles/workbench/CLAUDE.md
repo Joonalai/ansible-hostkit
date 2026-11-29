@@ -17,6 +17,18 @@ runner it shares a preview range with is
   with one root-owned script, and that script checks every name, commit
   and word it is handed. Keep it that way: a new action is a new check,
   with its tests, never a pass-through.
+- **Comments and labels give a session the user's authority over the
+  bot**, which the owner accepted so the workbench can be driven from the
+  phone; hence opt-in per repository, off by default. The gate refuses
+  `<!--`, so no session writes the bot's own marks, which the runner's
+  workflow takes as its own. It asks GitHub for the issue first and checks
+  `repository_url`, since a transferred issue's number redirects to
+  another repository, and picks a label from the repository's list rather
+  than putting the session's text in an address, since adding an unknown
+  name creates it. The count is taken before the request, so a failing
+  write cannot be retried for ever. The journal line goes to
+  `sys.__stderr__`: `serve` sends `sys.stderr` to the session. Merging is
+  left out on purpose: the gate never touches a default branch.
 - **The repository is the socket's.** `workbench-gate-<name>.socket` runs
   `workbench-gate serve <name>`, and is mounted into `workbench-<name>`
   alone; the client sends only the action and its arguments. A name in the
@@ -198,10 +210,11 @@ runner it shares a preview range with is
   make the firewall reject its whole rule file and leave the container
   with no network.
 - **What a session can still do is in the threat model**: send out what
-  it can read, run code in CI with a repository's secrets, since its
-  branches are the repository's own, and be told what to do by a pull
-  request it tries or reviews, which only the rules and the `try` skill
-  answer. A new check in the gate should say
+  it can read, CI's logs among it, run code in CI with a repository's
+  secrets, since its branches are the repository's own, command the bot
+  where its repository allows comments or labels, and be told what to do by
+  a pull request it tries or reviews, which only the rules and the `try`
+  skill answer. A new check in the gate should say
   which of those it narrows; none of them is closed by this role alone.
 - **A test container proves everything but GitHub and Remote Control.**
   It has no tokens and no login (`workbench_tokens_required: false`), so it
