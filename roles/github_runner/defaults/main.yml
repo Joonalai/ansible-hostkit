@@ -76,7 +76,7 @@ github_runner_app_private_key: ""
 # lead and every role. How the repository itself works, its tests and its
 # conventions, belongs in its own CLAUDE.md, which the jobs read too.
 #
-# runners is also the cap on the bot's drafts in work: past it, a newly
+# runners is also the cap on the bot's drafts it can still finish: past it, a newly
 # labelled issue is labelled <bot>:queued and waits for a free runner, and
 # priority_labels, the most urgent first, decide which queued issue starts
 # first; the rest go in the order they were queued. The shared workflow's

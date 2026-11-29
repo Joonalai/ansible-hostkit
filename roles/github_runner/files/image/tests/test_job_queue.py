@@ -4,6 +4,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import override
 
+import job_finish
 import job_queue
 import pytest
 
@@ -38,8 +39,10 @@ class Gh(list[tuple[str, ...]]):
         recent: Iterable[tuple[int, Iterable[str]]] = (),
         queued: Iterable[tuple[int, Iterable[str], float]] = (),
         comments: dict[int, list[tuple[str, bool, float]]] | None = None,
+        finish: dict[int, str] | None = None,
     ) -> None:
         super().__init__()
+        self.finish = finish or {}
         self.prs = list(prs)
         self.recent = [(number, list(labels)) for number, labels in recent]
         self.queued = [(number, list(labels), minutes) for number, labels, minutes in queued]
@@ -48,7 +51,7 @@ class Gh(list[tuple[str, ...]]):
     def __call__(self, *argv: str) -> str:  # noqa: PLR0911  (a fake that answers each call)
         self.append(argv)
         if argv[0] == "claude-job-finish":
-            return ""
+            return self.finish.get(int(argv[2]), "continued")
         path = argv[2] if argv[2] != "--method" else argv[4]
         if "-f" in argv or "DELETE" in argv:
             return ""
@@ -70,6 +73,9 @@ class Gh(list[tuple[str, ...]]):
         """The comments made, by the issue or PR they went on."""
         made = [call for call in self if "-f" in call and call[2].endswith("/comments")]
         return {int(call[2].split("/")[4]): call[-1].removeprefix("body=") for call in made}
+
+    def continued(self) -> list[int]:
+        return [int(call[2]) for call in self if call[:2] == ("claude-job-finish", "go-on")]
 
     def labelled(self) -> list[tuple[str, ...]]:
         return [call for call in self if call[2].endswith("/labels") and "-f" in call]
@@ -170,9 +176,11 @@ def test_gate_does_nothing_without_a_cap(env: dict[str, str], runners: str) -> N
     assert gh == []
 
 
-def test_gate_does_not_count_asked_stale_or_ready_prs_nor_other_authors(env: dict[str, str]) -> None:
+def test_gate_does_not_count_asked_done_or_ready_prs_nor_other_authors(env: dict[str, str]) -> None:
+    env["CLAUDE_WORK_RUNNERS"] = "1"
     gh = Gh(prs=[
-        pr(1, "asked: which way"), pr(2, updated=200), pr(3, draft=False), pr(4, user="6"), pr(5, "done"),
+        pr(1, "asked: which way"), pr(2, "stopped: out of turns", draft=False), pr(3, draft=False), pr(4, user="6"),
+        pr(5, "done"),
     ])
 
     job_queue.main(["", "gate"], labelled(env), run=gh, now=NOW)
@@ -217,18 +225,19 @@ def test_next_continues_the_oldest_stopped_draft_before_a_queued_issue(env: dict
 
     job_queue.main(["", "next"], env, run=gh, now=NOW)
 
-    assert list(gh.posted()) == [4]
-    assert gh.posted()[4].startswith("@claude continue\n\n<!-- claude:auto-continue -->")
+    assert gh.continued() == [4]
+    assert gh.posted() == {}
     assert gh.unlabelled() == []
 
 
 def test_next_continues_a_working_draft_whose_job_died(env: dict[str, str]) -> None:
     env["CLAUDE_WORK_RUNNERS"] = "1"
-    gh = Gh(prs=[pr(3, updated=job_queue.STALE_MINUTES + 1)])
+    gh = Gh(prs=[pr(3, updated=job_queue.STALE_MINUTES + 1)], queued=[(9, [], 10)])
 
     job_queue.main(["", "next"], env, run=gh, now=NOW)
 
-    assert job_queue.CONTINUE in gh.posted()[3]
+    assert ("claude-job-finish", "go-on", "3", "Its job ended with the host") in gh
+    assert gh.unlabelled() == []
 
 
 def test_next_takes_queued_issues_by_priority_then_by_when_they_were_queued(env: dict[str, str]) -> None:
@@ -256,7 +265,8 @@ def test_next_fills_two_places_in_one_run(env: dict[str, str]) -> None:
 
     job_queue.main(["", "next"], env, run=gh, now=NOW)
 
-    assert list(gh.posted()) == [3, 9]
+    assert gh.continued() == [3]
+    assert list(gh.posted()) == [9]
 
 
 def test_next_never_touches_an_asked_draft_or_a_ready_pr(env: dict[str, str]) -> None:
@@ -270,35 +280,108 @@ def test_next_never_touches_an_asked_draft_or_a_ready_pr(env: dict[str, str]) ->
     assert gh.posted() == {}
 
 
-def test_next_leaves_a_draft_that_went_on_its_rounds_to_the_owner(env: dict[str, str]) -> None:
+def test_next_fills_the_place_of_a_draft_handed_to_the_owner(env: dict[str, str]) -> None:
     env["CLAUDE_WORK_RUNNERS"] = "1"
-    rounds = [(ME, False, 600)] + [(BOT, True, 500 - each) for each in range(job_queue.ROUNDS)]
-    gh = Gh(prs=[pr(3, "stopped: out of turns")], comments={3: [*rounds, (BOT, False, 100)]}, queued=[(9, [], 10)])
+    gh = Gh(prs=[pr(3, "stopped: out of turns")], queued=[(9, [], 10)], finish={3: "asked"})
 
     job_queue.main(["", "next"], env, run=gh, now=NOW)
 
+    assert gh.continued() == [3]
     assert list(gh.posted()) == [9]
-    assert ("claude-job-finish", "spent", "3") in gh
 
 
-def test_a_draft_past_its_rounds_is_asked_once_and_then_never_touched(env: dict[str, str]) -> None:
+def spent_rounds(count: int = job_queue.ROUNDS) -> list[tuple[str, bool, float]]:
+    return [(ME, False, 600)] + [(BOT, True, 500 - each) for each in range(count)]
+
+
+def test_a_stopped_draft_with_rounds_left_keeps_a_new_issue_queued_and_is_continued(env: dict[str, str]) -> None:
     env["CLAUDE_WORK_RUNNERS"] = "1"
-    rounds: list[tuple[str, bool, float]] = [(ME, False, 600)] + [(BOT, True, 500 - each) for each in range(job_queue.ROUNDS)]
-    first = Gh(prs=[pr(3, "stopped: out of turns")], comments={3: rounds})
+    prs = [pr(3, "stopped: out of turns")]
+    comments = {3: spent_rounds(job_queue.ROUNDS - 1)}
+    held = Gh(prs=prs, comments=comments)
 
-    job_queue.main(["", "next"], env, run=first, now=NOW)
+    job_queue.main(["", "gate"], labelled(env), run=held, now=NOW)
 
-    assert [call for call in first if call[0] == "claude-job-finish"] == [("claude-job-finish", "spent", "3")]
-    assert first.posted() == {}
+    assert output(env) == "queued=true\n"
 
-    # What spent left: the draft at asked, which no next takes again.
-    second = Gh(prs=[pr(3, "asked: not continued after 4 jobs in a row")], comments={3: rounds})
+    resumed = Gh(prs=prs, comments=comments, queued=[(9, [], 10)])
 
-    job_queue.main(["", "next"], env, run=second, now=NOW)
+    job_queue.main(["", "next"], env, run=resumed, now=NOW)
 
-    assert [call for call in second if call[0] == "claude-job-finish"] == []
-    assert second.posted() == {}
-    assert not [call for call in second if any("/issues/3/comments" in part for part in call)]
+    assert resumed.continued() == [3]
+    assert resumed.unlabelled() == []
+
+
+@pytest.mark.parametrize(
+    "left",
+    [pr(3, "asked: which way"), pr(3, "stopped: out of turns", draft=False), pr(3, "stopped: out of turns")],
+    ids=["asked", "ready", "stopped with its rounds spent, not yet asked"],
+)
+def test_gate_lets_the_next_issue_start_beside_what_holds_nothing(env: dict[str, str], left: dict[str, object]) -> None:
+    env["CLAUDE_WORK_RUNNERS"] = "1"
+    gh = Gh(prs=[left], comments={3: spent_rounds()})
+
+    job_queue.main(["", "gate"], labelled(env), run=gh, now=NOW)
+
+    assert output(env) == ""
+
+
+def test_gate_counts_a_draft_whose_last_round_was_just_started(env: dict[str, str]) -> None:
+    env["CLAUDE_WORK_RUNNERS"] = "1"
+    comments = [*spent_rounds(job_queue.ROUNDS - 1), (BOT, True, 2)]
+    gh = Gh(prs=[pr(3, "stopped: out of turns")], comments={3: comments})
+
+    job_queue.main(["", "gate"], labelled(env), run=gh, now=NOW)
+
+    assert output(env) == "queued=true\n"
+
+
+@pytest.mark.parametrize(("count", "queued"), [(0, "queued=true\n"), (job_queue.ROUNDS, "")])
+def test_a_draft_whose_job_died_with_the_host_holds_its_place_only_while_it_has_rounds(
+    env: dict[str, str], count: int, queued: str,
+) -> None:
+    env["CLAUDE_WORK_RUNNERS"] = "1"
+    gh = Gh(prs=[pr(3, updated=job_queue.STALE_MINUTES + 1)], comments={3: spent_rounds(count)})
+
+    job_queue.main(["", "gate"], labelled(env), run=gh, now=NOW)
+
+    assert output(env) == queued
+
+
+@pytest.mark.parametrize("status", ["working", "stopped: failed before Claude"])
+def test_next_leaves_a_waiting_draft_to_the_sweep_and_keeps_its_place(env: dict[str, str], status: str) -> None:
+    env["CLAUDE_WORK_RUNNERS"] = "1"
+    gh = Gh(prs=[pr(3, status, updated=600, labels=["claude:waiting"])], queued=[(9, [], 10)])
+
+    job_queue.main(["", "next"], env, run=gh, now=NOW)
+
+    assert gh.continued() == []
+    assert gh.posted() == {}
+
+
+def test_a_draft_that_waited_past_any_limit_is_resumed_without_the_label(env: dict[str, str]) -> None:
+    env["CLAUDE_WORK_RUNNERS"] = "1"
+    long = job_queue.WAITING_DAYS * 24 * 60 + 1
+    gh = Gh(prs=[pr(3, updated=long, labels=["claude:waiting"])])
+
+    job_queue.main(["", "next"], env, run=gh, now=NOW)
+
+    assert gh.unlabelled() == ["repos/o/r/issues/3/labels/claude:waiting"]
+    assert gh.continued() == [3]
+
+
+def test_a_draft_that_waited_past_any_limit_with_no_rounds_holds_nothing(env: dict[str, str]) -> None:
+    env["CLAUDE_WORK_RUNNERS"] = "1"
+    long = job_queue.WAITING_DAYS * 24 * 60 + 1
+    gh = Gh(prs=[pr(3, updated=long, labels=["claude:waiting"])], comments={3: spent_rounds()})
+
+    job_queue.main(["", "gate"], labelled(env), run=gh, now=NOW)
+
+    assert output(env) == ""
+
+
+def test_the_queue_counts_the_rounds_finish_gives() -> None:
+    assert (job_queue.ROUNDS, job_queue.CONTINUE) == (job_finish.ROUNDS, job_finish.AUTO)
 
 
 def test_next_counts_a_draft_it_just_continued_as_in_work(env: dict[str, str]) -> None:
@@ -307,6 +390,7 @@ def test_next_counts_a_draft_it_just_continued_as_in_work(env: dict[str, str]) -
 
     job_queue.main(["", "next"], env, run=gh, now=NOW)
 
+    assert gh.continued() == []
     assert gh.posted() == {}
 
 

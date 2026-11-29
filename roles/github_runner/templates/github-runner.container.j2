@@ -27,7 +27,7 @@ UserNS=keep-id:uid=1000,gid=1000
 # The bot's name, which the jobs' scripts match comments, labels and marks by.
 Environment=CLAUDE_BOT={{ github_runner_bot }}
 Environment=CLAUDE_RUNNER_KIND={{ 'rebase' if item.rebase else 'work' }}
-# The cap on the bot's drafts in work, the repository's work runners, and
+# The cap on the bot's unfinished drafts, the repository's work runners, and
 # the labels that put a queued issue first, for claude-job-queue.
 Environment=CLAUDE_WORK_RUNNERS={{ item.runners }}
 Environment="CLAUDE_PRIORITY_LABELS={{ item.priority_labels | join(',') }}"
