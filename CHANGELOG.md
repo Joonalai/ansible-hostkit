@@ -8,6 +8,31 @@ carry.
 
 <!-- version list -->
 
+## v0.10.0 (2026-11-29)
+
+### Bug Fixes
+
+- Go on after an early failure that moved something
+  ([`5d14f4d`](https://github.com/Joonalai/ansible-hostkit/commit/5d14f4dd4f321bbb4bfe18bad49ed14c1e5242da))
+
+- Have a reviewer's finding about the change fixed, not argued away
+  ([`01279d5`](https://github.com/Joonalai/ansible-hostkit/commit/01279d56099268f333a50735303b484570fa9df1))
+
+- Mark a pr ready when it only trails its base
+  ([`16fab35`](https://github.com/Joonalai/ansible-hostkit/commit/16fab359f1407191549aed40962befc9cc83ce91))
+
+- Rerun a cancelled check, and spend no rerun that reran nothing
+  ([`19afc23`](https://github.com/Joonalai/ansible-hostkit/commit/19afc2319cbbe051cdc847a452432962be07734a))
+
+### Features
+
+- Have the lead decide what the sources answer before asking
+  ([`b859537`](https://github.com/Joonalai/ansible-hostkit/commit/b859537cedb186b2daa190c6721637eedd68b4b0))
+
+- Hold the queue for a draft the bot can still finish
+  ([`e532a00`](https://github.com/Joonalai/ansible-hostkit/commit/e532a00e0ce220ac62023afe6c5ff01e17264b86))
+
+
 ## v0.9.0 (2026-11-27)
 
 ### Bug Fixes
