@@ -1,7 +1,7 @@
 #!/usr/bin/python3 -I
 """Ask for a rebase of each of the bot's PRs that conflicts with the
-default branch, and start the next part of an issue done in parts, for
-the workflow's job on a push to it.
+default branch, and go on with an issue done in parts, for the
+workflow's job on a push to it.
 
     claude-job-rebase
 
@@ -24,13 +24,14 @@ Claude cannot rebase does not go round with every merge.
 GitHub works out whether a PR merges in the background after a push, so
 this asks again a few times while it says nothing yet.
 
-An issue too large for one job is done in parts, a PR each, whose
-descriptions start `Part <k>/<n> of #<issue>`, the last one's
-`Closes #<issue>`. When the push merged one of those parts but the last,
-this comments `@<bot> continue` on the issue, marked as the
-workflow's own, and the next part starts at the issue's labels' level:
-the user's merge is their yes to the part, and the label they put on the
-issue covers all of it. Only for the bot's own PR from this repository, an
+An issue is one PR, unless the user asked for it to be done in parts, a
+PR each, whose descriptions start `Part <k>/<n> of #<issue>`, the last
+one's `Closes #<issue>`. When the push merged one of those parts but the
+last, this comments `@<bot> continue` on the issue, marked as the
+workflow's own, and what is next starts at the issue's labels' level: the
+user's merge is their yes to the part, and the label they put on the issue
+covers all of it. The lead's rules say what is next: the next part, or
+all that is left. Only for the bot's own PR from this repository, an
 open issue that still carries a working label, no job on the issue
 running or waiting, no open PR of the bot's already on it, and once per
 merged part.
@@ -236,8 +237,8 @@ def start_next(run: Run, env: Mapping[str, str], part: dict[str, int], listed: l
         return f"part {part['part']} of {part['of']} merged, and the next was asked for already"
     body = (
         f"@{BOT} continue\n\n{NEXT} #{number} -->\n"
-        f"Part {part['part']} of {part['of']}, #{number}, is merged, so part {part['part'] + 1} starts by itself, "
-        f"as the Parts section of #{number} plans it. Remove this issue's working label to stop the parts here."
+        f"Part {part['part']} of {part['of']}, #{number}, is merged, so what is left of the issue starts by itself. "
+        f"Remove this issue's working label to stop here."
     )
     run("gh", "api", f"repos/{repo}/issues/{issue}/comments", "-f", f"body={body}")
     return f"part {part['part']} of {part['of']} merged, part {part['part'] + 1} asked for"

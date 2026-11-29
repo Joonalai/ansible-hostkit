@@ -235,7 +235,7 @@ def test_a_merged_part_starts_the_next_on_its_issue(env: dict[str, str]) -> None
     body = call[4].removeprefix("body=")
     assert body.startswith("@claude continue\n")
     assert "<!-- claude:auto-next #401 -->" in body
-    assert "part 2 starts by itself" in body
+    assert "what is left of the issue starts by itself" in body
 
 
 @pytest.mark.parametrize(

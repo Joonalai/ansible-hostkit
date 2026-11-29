@@ -92,6 +92,7 @@
       - item.runners | default(github_runner_runners) | int in range(1, 10)
       - item.executor | default('') is match('^([a-z][a-z0-9]{0,15})?$')
       - item.rebase_runner | default(false) is boolean
+      - item.split_issues | default(false) is boolean
       - item.instructions | default('') is string
       - item.skills | default([]) is not string
       - item.skills | default([]) | difference(github_runner_repo_skills) | length == 0
@@ -101,7 +102,8 @@
       {{ item }}: a repository wants a name of lowercase letters, digits and
       dashes other than "agents", which becomes its units' names, a
       repository as owner/name, a port_base, 1 to 9 runners, an executor
-      instance's name, if any, instructions, if any, as one string,
+      instance's name, if any, rebase_runner and split_issues, if any, as
+      booleans, instructions, if any, as one string,
       skills, if any, as a list from {{ github_runner_repo_skills }}, and
       priority_labels, if any, as a list of label names without a comma,
       a quote, a percent sign or a backslash, which the unit's environment
@@ -123,7 +125,7 @@
       {%- set _ = slots.append({'id': repo.name ~ '-' ~ slot, 'name': repo.name, 'repo': repo.repo, 'slot': slot,
                                'rebase': slot > runners,
                                'unit': 'github-runner-' ~ repo.name ~ '-' ~ slot, 'instructions': repo.instructions | default(''),
-                               'skills': repo.skills | default([]),
+                               'skills': repo.skills | default([]), 'split_issues': repo.split_issues | default(false),
                                'runners': runners, 'priority_labels': repo.priority_labels | default([]),
                                'executor': '' if slot > runners else repo.executor | default(''),
                                'port_first': first, 'port_last': first + github_runner_ports_per_runner | int - 1}) -%}
