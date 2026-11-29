@@ -5,7 +5,7 @@ import re
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
-from typing import IO, Any, Never, cast
+from typing import IO, Any, Never, cast, override
 from urllib.request import Request
 
 import pytest
@@ -40,6 +40,14 @@ def commit(cwd: Path, name: str, message: str, who: tuple[str, str] = ME) -> str
     return git(cwd, "rev-parse", "HEAD").decode().strip()
 
 
+class Answer(io.BytesIO):
+    """A response of GitHub's: its JSON and its headers."""
+
+    def __init__(self, data: object, headers: dict[str, str] | None = None) -> None:
+        super().__init__(json.dumps(data).encode())
+        self.headers = headers or {}
+
+
 class GitHub:
     """The API calls the gate makes, answered and recorded."""
 
@@ -72,7 +80,7 @@ class GitHub:
             ("POST", f"/repos/{self.repo}/issues/12/labels"): [],
             ("DELETE", f"/repos/{self.repo}/issues/12/labels/up%2Fnext"): [],
         }
-        return io.BytesIO(json.dumps(answers[(req.get_method(), path)]).encode())
+        return Answer(answers[(req.get_method(), path)])
 
 
 @pytest.fixture
@@ -699,7 +707,7 @@ def test_refuses_a_forbidden_path_git_would_quote(world: World, name: str, capsy
     assert ".bench/" in capsys.readouterr().err
 
 
-def opted_in(world: World, **keys: bool) -> None:
+def opted_in(world: World, **keys: object) -> None:
     world["config"]["repos"]["shop"].update(keys or {"comments": True, "labels": True})
     world["path"].write_text(json.dumps(world["config"]))
 
@@ -830,3 +838,104 @@ def test_serves_a_comment_and_keeps_the_journal_line_off_the_socket(world: World
 
     assert status == 0
     assert said == "https://github.com/octo/shop/issues/12#c1"
+
+
+API = "https://api.github.com"
+
+
+class Board(GitHub):
+    """GitHub with a project board of the user's, its items over two pages."""
+
+    def __init__(self, scopes: str = "project", next_host: str = API, issue: dict[str, Any] | None = None) -> None:
+        super().__init__()
+        self.scopes = scopes
+        self.next_host = next_host
+        self.issue = issue or {}
+        self.tokens: list[tuple[str, str]] = []
+        self.moves: list[dict[str, Any]] = []
+
+    @override
+    def __call__(self, req: Request, timeout: float) -> io.BytesIO:
+        path = req.full_url.removeprefix(API)
+        self.tokens.append((path, req.get_header("Authorization", "")))
+        if path == "/graphql":
+            return self.graphql(json.loads(cast("bytes", req.data)))
+        if path.startswith("/users/octo/projectsV2/4/items"):
+            draft = {"node_id": "PVTI_draft", "content": {"title": "a draft"}}
+            other = {"node_id": "PVTI_other", "content": {"url": f"{API}/repos/octo/blog/issues/12"}}
+            return Answer([draft, other], {"Link": f'<{self.next_host}/user/1/projectsV2/4/items?after=x>; rel="next"'})
+        if path.startswith("/user/1/projectsV2/4/items"):
+            return Answer([{"node_id": "PVTI_12", "content": {"url": f"{API}/repos/octo/shop/issues/12"}}])
+        if path == "/repos/octo/shop/issues/12":
+            return Answer({"repository_url": f"{API}/repos/octo/shop", **self.issue})
+        return super().__call__(req, timeout)
+
+    def graphql(self, sent: dict[str, Any]) -> io.BytesIO:
+        if sent["query"].startswith("mutation"):
+            self.moves.append(sent["variables"])
+            return Answer({"data": {}})
+        field = {"id": "FIELD", "options": [{"id": "o1", "name": "Backlog"}, {"id": "o2", "name": "In progress"}]}
+        return Answer({"data": {"user": {"projectV2": {"id": "PROJ", "field": field}}}}, {"X-OAuth-Scopes": self.scopes})
+
+
+@pytest.fixture
+def board(world: World, tmp_path: Path) -> World:
+    token = tmp_path / "project-token"
+    token.write_text("ghp_board\n")
+    world["config"]["project_token"] = str(token)
+    opted_in(world, project={"owner": "octo", "number": 4})
+    return world
+
+
+def test_status_moves_an_issue_on_the_board_and_writes_only_its_status(board: World, capfd: pytest.CaptureFixture[str]) -> None:
+    github = Board()
+
+    assert run(board, ["status", "shop", "12", "in PROGRESS"], github=github) == 0
+
+    assert github.moves == [{"project": "PROJ", "item": "PVTI_12", "field": "FIELD", "option": "o2"}]
+    assert "octo/shop: #12: status 'In progress'" in capfd.readouterr().err
+
+
+def test_status_uses_the_boards_token_for_the_board_alone(board: World) -> None:
+    github = Board()
+
+    assert run(board, ["status", "shop", "12", "Backlog"], github=github) == 0
+
+    used = {(path.startswith("/repos/"), token) for path, token in github.tokens}
+    assert used == {(True, "Bearer github_pat_secret"), (False, "Bearer ghp_board")}
+
+
+@pytest.mark.parametrize(
+    ("column", "github", "why"),
+    [
+        ("Someday", Board(), "no column"),
+        ("Backlog", Board(scopes="project, repo"), "alone"),
+        ("Backlog", Board(scopes=""), "alone"),
+        ("Backlog", Board(issue={"pull_request": {}}), "is a PR"),
+        ("Backlog", Board(issue={"repository_url": f"{API}/repos/octo/blog"}), "not an issue or PR of octo/shop"),
+        ("Backlog", Board(next_host="https://elsewhere.example"), "is not on the project board"),
+    ],
+    ids=["unknown column", "a token with repo", "no scopes named", "a PR", "moved elsewhere", "a page off the API"],
+)
+def test_status_the_gate_refuses_moves_nothing(
+    board: World, column: str, github: Board, why: str, capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert run(board, ["status", "shop", "12", column], github=github) == 1
+
+    assert github.moves == []
+    assert why in capsys.readouterr().err
+    assert all("elsewhere" not in path for path, _ in github.tokens)
+
+
+def test_status_on_a_repository_with_no_board_is_refused_unasked(world: World) -> None:
+    github = Board()
+
+    assert run(world, ["status", "shop", "12", "Backlog"], github=github) == 1
+
+    assert github.tokens == []
+
+
+def test_check_reports_the_boards_columns(board: World, capsys: pytest.CaptureFixture[str]) -> None:
+    assert run(board, ["check", "shop"], github=Board()) == 0
+
+    assert json.loads(capsys.readouterr().out)["columns"] == ["Backlog", "In progress"]

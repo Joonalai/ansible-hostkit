@@ -177,3 +177,11 @@ def test_label_sends_the_change_and_the_name(checkout: dict[str, Path]) -> None:
     assert bench_git.main(["label", "12", "add", "good first issue"], connect=gate) == 0
 
     assert gate.calls == [(["label", "12", "add", "good first issue"], b"")]
+
+
+def test_status_sends_the_issue_and_the_column(checkout: dict[str, Path]) -> None:
+    gate = Gate(checkout["origin"])
+
+    assert bench_git.main(["status", "12", "In progress"], connect=gate) == 0
+
+    assert gate.calls == [(["status", "12", "In progress"], b"")]

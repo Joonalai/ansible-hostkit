@@ -202,6 +202,9 @@
             skills: [gpu-models]
             comments: true
             labels: true
+            project:
+              owner: example
+              number: 1
           - name: lib
             repo: example/lib
             executor: far
