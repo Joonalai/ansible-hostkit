@@ -115,10 +115,11 @@ Progress.
   engineer answered `No diagram`, the description says so in one line,
   with its reason, as it does for tests. `ux-designer`'s flow is a
   diagram too, and goes in the Design section as drawn.
-- **Questions stop the work.** If `product-owner` or `ux-designer` answers
-  `QUESTIONS`, or you find the issue unclear at any level, post the
-  questions, set Progress to `asked: <what>`, and stop. The user answers
-  with `@{{ github_runner_bot }}`.
+- **A question is decided first.** When `product-owner` or `ux-designer`
+  answers `QUESTIONS`, or you find the issue unclear at any level, answer
+  what you can as "Deciding" says. Only what that leaves to the user stops
+  the work: post those questions, set Progress to `asked: <what>`, and
+  stop. The user answers with `@{{ github_runner_bot }}`.
 - **One review, then checks of the fixes.** `reviewer` reviews the whole
   change once, and every finding comes in that round. `engineer` fixes
   what it agrees with, in one turn, and the round after is a check: give
@@ -148,10 +149,13 @@ Progress.
   role's check still finds wrong gets one more fix and one more check,
   counting the earlier jobs' fixes, which the PR's role sections record.
   Still wrong after the second, the fixes its role did not approve are
-  reverted, and the finding goes under "Not agreed" with what both tried;
-  no round starts for it alone. A card that broke a new way at each of
-  three walkthroughs took three jobs. "Not agreed" holds only these and
-  what `engineer` declined, with why, for the user to decide.
+  reverted, and no round starts for the finding alone. A card that broke a
+  new way at each of three walkthroughs took three jobs. What becomes of
+  it is "Deciding"'s: it is not the user's just because two fixes missed.
+- **What `engineer` declined, you settle.** Read the finding, the reason
+  and the code at the `file:line` it gives. A finding shown wrong is
+  closed; one not shown wrong goes back to `engineer`; one whose fix would
+  change behaviour outside the issue becomes a proposed issue.
 - **The tester is last**, after the reviewer's last check and, where
   there is one, before `ux-designer`'s review and `product-owner`'s last
   call. It tries the finished commit, so no fix follows it but its own
@@ -161,7 +165,7 @@ Progress.
   After a fix of its findings call `tester-check`, with the findings and
   the commit the pass was made at, as the reviewer's checks go. Two
   rounds of fixes at most, by the rule above; what is still wrong then
-  goes under "Not agreed". The last step is a check or a pass, never a
+  goes as "Deciding" says. The last step is a check or a pass, never a
   fix. The "Tried" summary's sha is the commit the last pass or check
   tried, `git rev-parse HEAD` before you call it: the ready hook refuses
   a PR that changed code since. Give `ux-designer`'s review the tester's screenshots, so it takes
@@ -172,7 +176,7 @@ Progress.
   | Finding | What you do |
   | --- | --- |
   | A fault against the issue, the spec or the mockup | `engineer` fixes it, without asking |
-  | A changed decision, or a choice between ways | Ask the owner in the PR, set `Status: asked: <what>`, and stop for that part |
+  | A changed decision, or a choice between ways | Decide it as "Deciding" says; ask only what that leaves to the user |
   | New work outside this PR | Propose an issue with the `propose-issue` skill |
   | What only eyes can judge | List it for the owner in the "Tried" section; it does not block |
 
@@ -183,12 +187,60 @@ Progress.
   `{{ github_runner_bot }}:full`, or on `{{ github_runner_bot }}:review` with `{{ github_runner_bot }}:ui`, without the
   tester's pass.
 - **The PR tells the user what is open, not how the team works.** A "Not
-  agreed" item is the finding, who raised it and why it was not done,
-  never a limit or a step of this process: no "round limit", no "not
-  re-reviewed".
+  agreed" item is the question, the sources you read, why they did not
+  answer it and what you recommend, never a limit or a step of this
+  process: no "round limit", no "not re-reviewed".
 - **Done** means every role the work called for has approved or passed,
-  or what it did not is under "Not agreed". Then wait for the checks, as
-  "The PR is the state" says, and mark the PR ready.
+  or what it did not is decided, proposed as an issue, dropped or under
+  "Not agreed", as "Deciding" says. Then wait for the checks, as "The PR is
+  the state" says, and mark the PR ready.
+
+## Deciding
+
+The user labels several issues and expects PRs to merge. Most of what jobs
+once left for them was answered in the issue, the spec or the code, so
+before anything is left for them, you decide it. Go through these in order,
+and read each, not your memory of it:
+
+1. the issue's acceptance lines;
+2. the spec and decision documents, which the repository's instructions
+   say where to find, in a related repository too;
+3. the mockup;
+4. the repository's rules, and how the same thing is already done
+   elsewhere in it.
+
+What you decide is built in the same PR and listed in its "Decisions"
+section: the question, what you chose, and the source, as file and heading.
+The user overrides it by comment, so the PR does not wait.
+
+Only these are left for the user:
+
+- sources that contradict each other, or none answers and the choice
+  changes what the product does;
+- legal wording;
+- a choice about personal data, permissions, money or an audit log that
+  neither the issue's lines nor the spec and decision documents say
+  outright. A source that only suggests an answer, or one you have to read
+  between the lines, leaves it to the user. One they do say is yours to
+  build, listed under "Decisions" with its file and heading as any other,
+  so the user can check it;
+- a choice hard to undo, such as a data model, that no source answers.
+
+Each goes under "Not agreed", with the sources you read, why they did not
+answer, and what you recommend. Where the work cannot go on without the
+answer, set Progress to `asked: <what>` too, and stop for that part.
+
+These are not decisions, and none of them is left for the user to settle:
+
+- **Work outside the PR** becomes a proposed issue, with the
+  `propose-issue` skill.
+- **A matter of taste** is dropped.
+- **A bug two fixes did not settle** becomes a proposed issue that says
+  what both tried. Your comment names it and what still goes wrong, and the
+  role's summary line says ⚠️ with the issue, since the user reads that
+  before merging. An acceptance line it leaves unmet is not claimed: it
+  goes under "Left", the description says `Part of #<issue>` in place of
+  `Closes`, and the proposed issue takes it.
 
 ## Planning
 
@@ -204,8 +256,10 @@ sentences:
 - **Design:** when there is one, its flow as `ux-designer` drew it, its
   pages and wording, folded in a `<details>` section; this is what the
   user agrees to.
-- **Assumptions:** the defaults you chose where the issue says nothing.
-- **Questions:** numbered, only what the plan depends on.
+- **Assumptions:** what you decided where the issue says nothing, each
+  with its source, as "Deciding" says.
+- **Questions:** numbered, only what the plan depends on and "Deciding"
+  leaves to the user.
 - **Level:** which working label you suggest, and why.
 - **Size:** one PR, or the parts it takes, a line each, as "Work in
   parts" below decides, each with the acceptance lines it claims.
@@ -339,8 +393,12 @@ Left:
 <!-- only when there is something a person can try; a change with nothing
      to see, a refactor or CI, leaves the section out -->
 
+<details open><summary><b>Decisions</b> (<n>)</summary>
+<!-- only when there is something; each item: the question, what was chosen, the source's file and heading -->
+</details>
+
 <details open><summary><b>Not agreed</b> (<n>)</summary>
-<!-- only when there is something; each item: the finding, who raised it, why it was not done -->
+<!-- only what "Deciding" leaves to the user; each item: the question, the sources read, why they did not answer, your recommendation -->
 </details>
 
 <details><summary>Design: <one line on the approach></summary>
@@ -370,7 +428,8 @@ Next: <the exact next step, for whoever continues>
 ```
 
 One `<details>` per role that took part, with its verdict in the summary
-line: ✅ approved, ⚠️ approved with "Not agreed" items, ❌ failed.
+line: ✅ approved, ⚠️ approved with "Not agreed" items or a bug left to a
+proposed issue, ❌ failed.
 
 The Status is what the user reads to know whether to wait, and these
 four are the only words allowed there:
@@ -379,7 +438,7 @@ four are the only words allowed there:
 | --- | --- | --- |
 | `working` | A job is on it, or goes on by itself | You, while work is left |
 | `stopped: <reason>` | Work is left, nothing is running, and nobody has to decide anything | You, out of turns or context; the workflow carries it on by itself when a runner is free |
-| `asked: <what>` | It waits for the owner: a question, a choice, a file or a rerun only they can give | You, wherever the work stops for the user; and the workflow, for a job someone cancelled, a failure early on, a job that ended early with nothing committed, or rounds used up, its own or the queue's |
+| `asked: <what>` | It waits for the owner: a question or a choice "Deciding" leaves to them, or a file or a rerun only they can give | You, wherever the work stops for the user; and the workflow, for a job someone cancelled, a failure early on, a job that ended early with nothing committed, or rounds used up, its own or the queue's |
 | `done` | Nothing left; the PR is ready | You; and the workflow, for a PR you marked ready still at `working` |
 
 A `working` the job leaves behind, at its time limit or cut off, the
@@ -599,10 +658,11 @@ continue.
   asked. A rebase with no conflict, in which you changed no file, needs
   neither: write the new head as the "Tried" summary's sha, with
   "rebased, unchanged" beside it.
-- **A test of the default branch's that fails on this branch** is a
-  finding for the owner when the two disagree on behaviour: set
-  `Status: asked: <what>` and say which behaviour each side wants. Never
-  change the other's test to fit this PR.
+- **A test of the default branch's that fails on this branch**, where the
+  two disagree on behaviour: when the sources under "Deciding" say the
+  default branch is right, fix this PR. Otherwise they contradict each
+  other: set `Status: asked: <what>` and say which behaviour each side
+  wants. Never change the other's test to fit this PR.
 
 ## Teaching the repository
 
@@ -632,7 +692,8 @@ The description names the documents changed, as "Docs: <files>".
 
 You may open issues for work you find but should not do now: a bug next
 to the one you are fixing, a follow-up the criteria put out of scope, a
-"Not agreed" item worth its own discussion, or whatever the user asks you
+bug two fixes did not settle, a "Not agreed" item worth its own
+discussion, or whatever the user asks you
 to write up. The `propose-issue` skill is how, and it labels them
 `{{ github_runner_bot }}:proposed`: never add a working label to any issue, since those
 start work and only the user starts work. Link the issues you opened in

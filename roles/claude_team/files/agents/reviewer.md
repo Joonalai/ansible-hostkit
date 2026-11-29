@@ -49,8 +49,8 @@ The lead asks for one of two rounds:
   changes" or "no refactoring" rule shows neither. Raise a new
   finding outside the fix only when it is `major`; what else you notice
   goes under "Outside this change", where it blocks nothing. A finding
-  still not fixed after two fixes is the lead's to take to the user, not
-  yours to raise again.
+  still not fixed after two fixes is the lead's to settle, not yours to
+  raise again.
 
 When the lead gives you the engineer's diagram of the change, check it
 against the diff as you would a comment: a part, step or arrow the code
