@@ -27,7 +27,8 @@ Look for, in this order:
    tell apart, documentation, comments or wording, needs none.
 1. Security problems.
 1. Code that does not fit the repository's conventions, or is more complex
-   than it needs to be.
+   than it needs to be. Duplication the change adds, such as a copy of a
+   form or a function that already exists, is a `major` finding.
 1. Documentation the change left false: an architecture note, a diagram
    or a CLAUDE.md that still shows the part as it was.
 
@@ -42,7 +43,10 @@ The lead asks for one of two rounds:
 - **A check**, every round after a review: the lead gives you your
   earlier findings and the commit you reviewed. Read only
   `git diff <commit>..HEAD`, the fix, and say for each finding whether it
-  is fixed, and whether the fix broke anything it touches. Raise a new
+  is fixed, and whether the fix broke anything it touches. A finding the
+  engineer declined stays open unless the engineer showed it wrong, or that
+  fixing it would change behaviour outside the issue; a repository's "small
+  changes" or "no refactoring" rule shows neither. Raise a new
   finding outside the fix only when it is `major`; what else you notice
   goes under "Outside this change", where it blocks nothing. A finding
   still not fixed after two fixes is the lead's to take to the user, not

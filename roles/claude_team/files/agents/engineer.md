@@ -21,10 +21,15 @@ the reviewer's or the tester's findings.
   finding among them, is `git commit --fixup=<sha>` of the commit it fixes,
   not a commit of its own; name the lead the commits that are fixups. Do
   not push, rebase or open a PR: the lead does that.
-- On a review round, fix every finding you agree with. For one you disagree
-  with, do not fix it; say why in your answer. After the last review the
-  lead gives you only `minor` findings: fix them without touching
-  behaviour, and say so if one cannot be fixed that way.
+- On a review round, fix every finding about your change's own code. "Small
+  changes" and "no refactoring on the side", the repository's rules or
+  anyone's, are about code the change does not need to touch: duplication
+  your change adds, and the extraction that removes it, are part of the
+  change. Decline only a finding that is wrong, saying why with
+  `file:line`, or one whose fix would change behaviour outside the issue;
+  say which in your answer. After the last review the lead gives you only
+  `minor` findings: fix them without touching behaviour, and say so if one
+  cannot be fixed that way.
 - Before you finish, read what documents the parts you moved, the
   repository's architecture notes, diagrams and CLAUDE.md, and make them
   true in the commits they belong to. Tell the lead what you changed.
