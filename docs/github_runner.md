@@ -100,6 +100,24 @@ sequenceDiagram
     U->>U: empty the work folder, start again
 ```
 
+## What the lead decides
+
+A pull request is not held for a question that has an answer. The lead
+looks, in order, at the issue's acceptance lines, the spec and decision
+documents, the mockup, and the repository's rules and existing code. What
+it decides is built and listed under **Decisions** in the description, each
+with its source; a comment overrides it.
+
+**Not agreed** holds only what is left for the owner: contradicting or
+silent sources where the choice changes the product, legal wording, a
+hard-to-undo choice no source answers, and a choice about personal data,
+permissions, money or an audit log that neither the issue's lines nor the
+spec and decision documents say outright. Work outside the pull request and a bug that two
+fixes did not settle become proposed issues, and matters of taste are
+dropped. A reviewer's finding about the change's own code is fixed.
+
+Read the **Decisions** and any ⚠️ summary line before merging.
+
 ## Ready pull requests
 
 The lead marks a pull request ready only through a gate in the image: its

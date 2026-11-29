@@ -286,6 +286,15 @@ account is set up by `rootless_account`.
   The runners' labels default to it. It has to be the name the shared
   workflow triggers on. The team's files are static and so never say it:
   they speak of levels, and `propose-issue` of `$CLAUDE_BOT`.
+- **The lead decides what the sources answer, with no new role.** It
+  already holds the issue, the spec, the mockup and the thread. Of the 45
+  newest PRs at the time, 14 carried "Not agreed" items, most of them
+  answered by one of those or by existing code, and the owner spent hours
+  finishing them. What is left for the owner is a closed list in
+  `lead.md.j2`'s "Deciding"; a rule that sends something else to them
+  brings the waiting back. The engineer's and reviewer's halves, that a
+  finding about the change's own code is fixed, are in `claude_team`'s
+  agents.
 - **A job proposes a workflow change, and the user pushes it.** The Claude
   App has no Workflows permission, and that is the line that keeps the
   repositories' secrets from a job. A Makefile or a test can change what CI
