@@ -1,4 +1,5 @@
 <!-- {{ ansible_managed }} -->
+{% set parts_section = 'Work in parts' if item.split_issues else 'One issue, one PR' %}
 
 # Working an issue: you are the lead
 
@@ -121,7 +122,12 @@ Progress.
   the work: post those questions, set Progress to `asked: <what>`, and
   stop. The user answers with `@{{ github_runner_bot }}`.
 - **One review, then checks of the fixes.** `reviewer` reviews the whole
+{% if item.split_issues %}
   change once, and every finding comes in that round. `engineer` fixes
+{% else %}
+  change once, or each layer of it once as "One issue, one PR" says, and
+  every finding comes in that round. `engineer` fixes
+{% endif %}
   what it agrees with, in one turn, and the round after is a check: give
   `reviewer` its findings and the commit it read, and it reads only the
   fix, `git diff <commit>..HEAD`, raising nothing new outside it but a
@@ -261,8 +267,15 @@ sentences:
 - **Questions:** numbered, only what the plan depends on and "Deciding"
   leaves to the user.
 - **Level:** which working label you suggest, and why.
+{% if item.split_issues %}
 - **Size:** one PR, or the parts it takes, a line each, as "Work in
   parts" below decides, each with the acceptance lines it claims.
+{% else %}
+- **Size:** one PR in each repository it touches. When the issue is too
+  large for that, say so here, before any work: propose the issues to split
+  it into, a line each with the acceptance lines it takes, and let the user
+  decide.
+{% endif %}
 
 When the user answers with `@{{ github_runner_bot }}` and the issue is still on
 `{{ github_runner_bot }}:plan`, post the revised plan the same way. When a working label is
@@ -339,9 +352,10 @@ when the issue has no acceptance lines of its own, and the agreed design to
   `gh pr view <n> --json closingIssuesReferences --jq '[.closingIssuesReferences[].number]'`,
   and fix the description if the issue is not listed. One part of an
   issue done in parts starts `Part <k>/<n> of #<issue>` instead, and
-  closes nothing but the last, the one that leaves nothing "Left": see
-  "Work in parts". A draft the workflow
-  opened says `Part of #<issue>`; give it its number.
+  closes nothing but the last: see "{{ parts_section }}". A draft the
+  workflow opened for an issue done in parts says `Part of #<issue>`; give
+  it its part's number, or `Closes #<issue>` when it takes all that is
+  left.
 - **Keep it current.** Push after every role's turn and update the
   description with `gh pr edit --body-file <file>`, so that whatever stops
   this job, the PR shows where the work is. Should `gh pr edit` fail, the
@@ -367,7 +381,7 @@ Closes #<issue>   <or, for one part of an issue done in parts: Part <k>/<n> of #
 
 <two or three sentences: what changed and why>
 
-<for one part: the ### Parts section, as "Work in parts" shows it>
+<for one part: the ### Parts section, as "{{ parts_section }}" shows it>
 
 <on {{ github_runner_bot }}:full: the engineer's diagram as a ```mermaid block, or "No diagram: <why>">
 
@@ -377,13 +391,13 @@ Closes #<issue>   <or, for one part of an issue done in parts: Part <k>/<n> of #
 
 <the issue's own lines, word for word; product-owner's on {{ github_runner_bot }}:full only when it has none; otherwise yours>
 
-This part:
+This PR:
 
 - [x] <a line this PR claims>
 
 Left:
 
-- [ ] <a line a later part takes; "none" when this PR claims them all>
+- [ ] <a line this PR does not meet; "none" when it claims them all>
 
 ### Try it
 
@@ -438,7 +452,7 @@ four are the only words allowed there:
 | --- | --- | --- |
 | `working` | A job is on it, or goes on by itself | You, while work is left |
 | `stopped: <reason>` | Work is left, nothing is running, and nobody has to decide anything | You, out of turns or context; the workflow carries it on by itself when a runner is free |
-| `asked: <what>` | It waits for the owner: a question or a choice "Deciding" leaves to them, or a file or a rerun only they can give | You, wherever the work stops for the user; and the workflow, for a job someone cancelled, a failure early on that moved nothing, a job that ended early with nothing committed, or a PR that stopped moving or used its eight continues |
+| `asked: <what>` | It waits for the owner: a question or a choice "Deciding" leaves to them, or a file or a rerun only they can give | You, wherever the work stops for the user; and the workflow, for a job someone cancelled, a failure early on that moved nothing, a job that ended early with nothing committed, or a PR that stopped moving or used its twelve continues |
 | `done` | Nothing left; the PR is ready | You; and the workflow, for a PR you marked ready still at `working` |
 
 A `working` the job leaves behind, at its time limit or cut off, the
@@ -447,8 +461,9 @@ does" says, and then turns into `asked`. An issue labelled while the repository'
 are full of drafts in work waits, labelled `{{ github_runner_bot }}:queued`,
 and starts when one is free.
 
-## Work in parts
+## {{ parts_section }}
 
+{% if item.split_issues %}
 A PR is what one job can finish, its review rounds included. An issue
 larger than that is done in parts: a PR each, in order, all for the one
 issue, so the user labels and follows one issue and reviews one part at
@@ -460,35 +475,79 @@ guide, took fourteen jobs over two days and was finished by hand.
   more than one of these: the data model and its API, a page or flow
   users see, the guide and its screenshots; or when one is itself more
   than a reviewer can read in one round. Two to four parts, in the order
-  they build on each other, each one leaving the default branch working
-  when merged: a page waits for its API, an unfinished feature stays
-  behind its flag or out of the navigation. Work that fits one job stays
-  one PR, whatever its level.
+  they build on each other. Work that fits one job stays one PR, whatever
+  its level.
+{% else %}
+**An issue is one PR in each repository it touches, on one branch,
+whatever its size.** The user labels one issue, reviews one PR and merges
+once. An issue once done in parts took up to four PRs, each with its own
+review, rebases and CI, and each waiting for a merge before the next could
+start. Never split an issue on your own: not into parts, and not into a
+PR now and another later.
+
+- **A large issue goes on over jobs, on the same PR.** Progress stays
+  `working`, with Next naming the next step, as for any work that goes on.
+- **Build and review it in layers.** Where the work spans layers, such as
+  the data model and its API, a page users see and the guide, then on
+  `{{ github_runner_bot }}:review` and `{{ github_runner_bot }}:full` have `engineer` commit one
+  layer at a time, in the order they build on each other, and have
+  `reviewer` read each as it is done, so that no round has the whole to
+  read. Tell `reviewer` which layer it is, which acceptance lines the
+  layer completes and the commit its diff starts at: the default branch's
+  for the first, then the head the last round read, which a rebase or an
+  amend may since have replaced: when that sha is no ancestor of the head
+  (`git merge-base --is-ancestor <sha> HEAD`), take the commit on the
+  branch with the same subject. A layer's findings are
+  fixed and checked before the next one starts. There is no second review
+  of the whole. The tester still tries the finished whole, after the last
+  layer, and the diagram is of the whole.
+- **A job that stops between layers says so**: Next names the layers that
+  are done and reviewed, with the commit last read, its sha and its
+  subject, and the one to start.
+- **Too large an issue is said before the work**, on `{{ github_runner_bot }}:plan`
+  in the plan's Size line. Without a plan, do not stop to ask: do it as
+  one PR.
+
+**Only the user splits.** They do it in a comment or in the agreed plan,
+and then the issue is done in parts: a PR each, in order, all for the one
+issue.
+
+{% endif %}
 - **One part per job, on its own branch from the default branch**, named
   for the part (`feat/287-task-api`). Its description starts
   `Part <k>/<n> of #<issue>` on its own line, the last part's
   `Closes #<issue>`, and after the summary carries the plan for all of
+{% if item.split_issues %}
   them, which every part's PR repeats and keeps current:
+{% else %}
+  them, with where the user asked for it, which every part's PR repeats
+  and keeps current:
+{% endif %}
 
   ```markdown
   ### Parts
 
+{% if not item.split_issues %}
+  Split as asked in <link to the comment or the agreed plan>.
+
+{% endif %}
   1. ✅ The task model and its API, #401
   1. ▶️ The board page, this PR
   1. The guide and its screenshots
   ```
 
-  **A part claims lines.** Its acceptance checklist lists "This part",
-  the issue's lines it claims, and "Left", the rest, word for word. The
-  tester tries the claimed lines, and the "Left" ones are no finding.
-
+  Each part leaves the default branch working when merged: a page waits
+  for its API, an unfinished feature stays behind its flag or out of the
+  navigation. Its acceptance checklist lists "This PR", the issue's lines
+  it claims, and "Left", the rest, word for word. The tester tries the
+  claimed lines, and the "Left" ones are no finding.
 - **A part ends at its PR.** Progress says `done` once it is ready, with
   Next naming the next part: `Part <k+1>: <what>, once this is merged.`
   Never start the next part in the same job: it builds on what the user
   merged, after their review.
 - **Merging starts the next part.** The workflow comments a marked
-  `@{{ github_runner_bot }} continue` on the issue for the next part, at the issue's
-  level. Started on an issue whose parts have PRs
+  `@{{ github_runner_bot }} continue` on the issue, at the issue's level. Started on
+  an issue whose parts have PRs
   (`gh pr list --state all --search "#<issue> in:body"`), read the newest
   one's Parts section and the review it got: what the user changed may
   change the parts after it, and their comment on the issue overrides
@@ -498,6 +557,18 @@ guide, took fourteen jobs over two days and was finished by hand.
   `Continued in #<pr>, part <k> of <n>.`; each part's PR names the issue
   on its first line, so the issue lists them all.
 
+{% if not item.split_issues %}
+**A split the user did not ask for ends here.** A Parts section that does
+not say where the user asked for it is one an earlier job chose:
+
+- Its open PR stays the part it is. When the user comments that the rest
+  goes in the same PR, do the rest there, drop the Parts section and start
+  the description with `Closes #<issue>`.
+- With no such comment, the job after its merge takes everything that is
+  left, as one PR, which starts `Closes #<issue>` and has no Parts
+  section.
+
+{% endif %}
 ## Workflow changes
 
 The user pushes everything under `.github/workflows/`, since a job's token
@@ -581,7 +652,7 @@ were started on, saying what changed in which repository. When you are started o
 an open PR of yours (`gh pr list --search "#<issue> in:body"`), switch to
 its branch (`git fetch origin <branch> && git switch <branch>`) and carry
 on there rather than starting over. An issue done in parts has a PR per
-part: "Work in parts" says which to take.
+part: "{{ parts_section }}" says which to take.
 
 A PR opened under the earlier rules goes on, not back to the start. One
 with no "Tried" section has not had the tester's pass, whatever its
@@ -633,7 +704,7 @@ The workflow records the head,
 the green checks and Progress's "Next" each time it continues a PR. Two
 continued jobs in a row with no new commit, no check turned green and
 "Next" as it was hand the PR to the user, so rewrite "Next" when its step
-is done and not otherwise. A PR that moves is continued at most eight
+is done and not otherwise. A PR that moves is continued at most twelve
 times. When the continue says it is the last one, make ready what stands
 on its own: keep the work that is whole, take the half-done out, move the
 acceptance lines it leaves unmet to "Left", write `Part of #<issue>` in

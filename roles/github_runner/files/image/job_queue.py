@@ -84,7 +84,7 @@ WORKING = {BOT, f"{BOT}:review", f"{BOT}:full"}
 CONTINUE = f"<!-- {BOT}:auto-continue -->"
 FROM_QUEUE = f"<!-- {BOT}:auto-queue -->"
 # claude-job-finish's, which decides each continue.
-ROUNDS = 8
+ROUNDS = 12
 # A waiting draft's longest: a usage limit resets within a week.
 WAITING_DAYS = 8
 # Longer than any job, its parts included, so a working draft untouched

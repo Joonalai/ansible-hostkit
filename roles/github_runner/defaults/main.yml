@@ -70,6 +70,12 @@ github_runner_app_private_key: ""
 #       executor: stacks    # optional, the executor instance its stacks run on
 #       rebase_runner: true # optional: one more slot, for rebases alone
 #       priority_labels: [urgent, bug]  # optional: queued issues with these go first
+#       split_issues: true  # optional: let the lead split a large issue into parts
+#
+# An issue is one pull request in the repository, however large: the lead
+# goes on over jobs on it, and splits it into parts only when asked to.
+# split_issues: true lets the lead split one by itself, into up to four
+# pull requests, each started by the merge of the one before.
 #
 # instructions are how this box treats the repository: appended to the
 # CLAUDE.md its jobs read, under a heading of their own, so they reach the

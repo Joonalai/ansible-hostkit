@@ -115,6 +115,11 @@
             repo: example/app
             port_base: 9100
             executor: stacks
+          # The lead's other rules, which split a large issue into parts.
+          - name: lib
+            repo: example/lib
+            port_base: 9110
+            split_issues: true
   post_tasks:
     - name: Read the slot's unit
       when: not ansible_check_mode

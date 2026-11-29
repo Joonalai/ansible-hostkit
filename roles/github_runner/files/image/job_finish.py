@@ -295,7 +295,7 @@ AUTO = f"<!-- {BOT}:auto-continue -->"
 # claude-job-queue counts the same ROUNDS, and claude-job-vouch's cap on
 # the bot's comments is above it. SPENT and STUCK are go_on's words for a
 # work that used up the one or the other.
-ROUNDS = 8
+ROUNDS = 12
 IDLE_ROUNDS = 2
 SPENT = -1
 STUCK = -3

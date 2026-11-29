@@ -64,11 +64,18 @@ flowchart LR
   schedule, a stopped draft goes on, or the next queued issue starts:
   those with the entry's `priority_labels` first, then in the order they
   were queued. A comment on work that exists is never held.
+- **One issue, one pull request.** An issue is one pull request in each
+  repository it touches, however large: it goes on over jobs, and work
+  that spans layers is built and reviewed one layer at a time. It is split
+  into parts only when someone on the allow-list asks, in a comment or in
+  the agreed plan. A repository whose entry says `split_issues: true` lets
+  the lead split a large issue by itself instead, into up to four pull
+  requests, each started by the merge of the one before.
 - **A draft goes on while it moves.** A job that failed early goes on when
   it moved something, such as a commit or a check turned green, and waits
   for the owner when it moved nothing. Two continued jobs in a row with no
   new commit, no check turned green and no next step done hand it to the
-  owner. One that moves goes on at most eight times, and on the last the
+  owner. One that moves goes on at most twelve times, and on the last the
   lead makes ready what stands on its own and proposes issues for the
   rest. A comment from the allow-list starts the count again.
 - **The preview is the executor's.** A repository whose entry names an
@@ -225,6 +232,7 @@ github_runner_repos:
     executor: stacks      # optional: the executor instance of its previews
     rebase_runner: true   # optional: one more slot, for rebases alone
     priority_labels: [urgent, bug]  # optional: queued issues with these first
+    split_issues: true    # optional: let the lead split a large issue
 ```
 
 The most used of the optional ones:

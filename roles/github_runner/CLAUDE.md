@@ -295,6 +295,20 @@ account is set up by `rootless_account`.
   brings the waiting back. The engineer's and reviewer's halves, that a
   finding about the change's own code is fixed, are in `claude_team`'s
   agents.
+- **An issue is one PR in each repository, unless the entry says
+  `split_issues`.**
+  A lead that split large work itself left one issue as up to four PRs,
+  which did not stay small, each waiting for a merge before the next and
+  with its own rebases, CI and review. Instead a large issue goes on over
+  jobs on one PR, built and reviewed layer by layer, and the continues'
+  ceiling bounds it. `split_issues: true` on an entry gives its lead the
+  earlier rules, "Work in parts", which split by themselves; the two share
+  the template's bullets on how a part is done. Without it, parts remain
+  for a split the owner asked for, whose Parts section says where: one
+  that does not was chosen by an earlier job, and the job after its merge
+  takes all that is left. So the part line, `claude-job-rebase`'s start of
+  what is next and the draft that says `Part of` all stay. The scripts do
+  not read the flag, and the continues' ceiling is the same either way.
 - **A job proposes a workflow change, and the user pushes it.** The Claude
   App has no Workflows permission, and that is the line that keeps the
   repositories' secrets from a job. A Makefile or a test can change what CI
@@ -358,8 +372,8 @@ account is set up by `rootless_account`.
       `<bot>:auto-state` mark with the head, the green checks and
       Progress's Next; a job after it that changed none of the three moved
       nothing, and `IDLE_ROUNDS`, two, in a row hand the PR over, as do
-      `ROUNDS`, eight, continues since someone on the allow-list last
-      commented, the eighth telling the lead to make ready what stands on
+      `ROUNDS`, twelve, continues since someone on the allow-list last
+      commented, the twelfth telling the lead to make ready what stands on
       its own. A flat four once handed over work that was nearly done. The
       mark is the bot's `auto-` kind, which the vouch hook keeps from the
       lead. A lead that rewords Next without doing it looks like movement,
@@ -405,7 +419,7 @@ account is set up by `rootless_account`.
       starting `Part <k>/<n> of #<issue>` with k below n, it comments a
       marked `@<bot> continue` on the issue once per merged part, if
       the issue is open, still carries a working label, and has no job and
-      no open PR of the bot's on it, so the next part starts at the
+      no open PR of the bot's on it, so what is next starts at the
       issue's level with the user's merge as its yes.
   - **The part line is parsed in four places**, which the scripts and the
     workflow each do for themselves: the workflow's concurrency key,

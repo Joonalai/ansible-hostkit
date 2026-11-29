@@ -880,7 +880,7 @@ def test_work_left_working_at_the_jobs_time_goes_on_by_itself(checkout: Path, ou
     note = gh.called("gh", "pr", "comment", PR_URL)[-1][-1]
     assert note.startswith("@claude continue\n")
     assert job_finish.AUTO in note
-    assert "1 of 8 in all." in note
+    assert "1 of 12 in all." in note
     assert job_finish.LAST not in note
     assert job_finish.recorded(note) == job_finish.State("a1", job_finish.digest("tester"), frozenset())
     (listed,) = gh.called("gh", "api", "repos/o/r/issues/7/comments")
@@ -888,22 +888,22 @@ def test_work_left_working_at_the_jobs_time_goes_on_by_itself(checkout: Path, ou
 
 
 def test_the_rounds_count_since_someone_allowed_last_commented(checkout: Path) -> None:
-    comments = [*auto(8), said(ALLOWED), *auto(7)]
+    comments = [*auto(job_finish.ROUNDS), said(ALLOWED), *auto(job_finish.ROUNDS - 1)]
     gh = Gh(checkout, pr=PR_URL, body=WORKING_BODY, comments=comments)
 
     job_finish.main(going_on(), run=gh)
 
     note = gh.called("gh", "pr", "comment", PR_URL)[-1][-1]
-    assert "8 of 8 in all." in note and job_finish.LAST in note
+    assert "12 of 12 in all." in note and job_finish.LAST in note
 
 
 def test_after_its_rounds_the_work_is_asked_of_someone(checkout: Path) -> None:
-    gh = Gh(checkout, pr=PR_URL, body=WORKING_BODY, comments=[said(ALLOWED), *auto(8)])
+    gh = Gh(checkout, pr=PR_URL, body=WORKING_BODY, comments=[said(ALLOWED), *auto(job_finish.ROUNDS)])
 
     job_finish.main(going_on(), run=gh)
 
     (edit,) = gh.called("gh", "pr", "edit", PR_URL)
-    assert "Status: asked: not done after 8 jobs" in edit[edit.index("--body") + 1]
+    assert "Status: asked: not done after 12 jobs" in edit[edit.index("--body") + 1]
     (note,) = gh.called("gh", "pr", "comment", PR_URL)
     assert job_finish.AUTO not in note[-1]
     assert "parts" in note[-1] and "removing the working labels" in note[-1]
@@ -912,16 +912,16 @@ def test_after_its_rounds_the_work_is_asked_of_someone(checkout: Path) -> None:
 def test_a_failed_job_after_its_rounds_says_only_what_the_user_can_do(checkout: Path) -> None:
     (checkout / "new.py").write_text("x = 1\n")
     subprocess.run(["git", "-C", str(checkout), "switch", "-q", "-c", "feat/3-thing"], check=True)
-    gh = Gh(checkout, pr=PR_URL, body=WORKING_BODY, comments=[said(ALLOWED), *auto(8)])
+    gh = Gh(checkout, pr=PR_URL, body=WORKING_BODY, comments=[said(ALLOWED), *auto(job_finish.ROUNDS)])
 
     job_finish.main(going_on("failure"), run=gh)
 
     (note,) = gh.called("gh", "pr", "comment", PR_URL)
-    assert note[-1].startswith("Stopped with work left: the work went on by itself 8 times")
+    assert note[-1].startswith("Stopped with work left: the work went on by itself 12 times")
 
 
 def test_anothers_comment_does_not_reset_the_rounds(checkout: Path) -> None:
-    gh = Gh(checkout, pr=PR_URL, body=WORKING_BODY, comments=[*auto(7), said("12345"), *auto(1)])
+    gh = Gh(checkout, pr=PR_URL, body=WORKING_BODY, comments=[*auto(job_finish.ROUNDS - 1), said("12345"), *auto(1)])
 
     job_finish.main(going_on(), run=gh)
 
@@ -1334,7 +1334,7 @@ def test_go_on_continues_a_draft_left_with_work(checkout: Path, capsys: pytest.C
 
 @pytest.mark.parametrize(
     ("comments", "status"),
-    [(auto(8), "asked: not done after 8 jobs"), (auto(1, mark(idle=1)), "asked: nothing moved in the last 2 jobs")],
+    [(auto(job_finish.ROUNDS), "asked: not done after 12 jobs"), (auto(1, mark(idle=1)), "asked: nothing moved in the last 2 jobs")],
     ids=["out of rounds", "stopped moving"],
 )
 def test_go_on_asks_the_owner_once(
@@ -1364,7 +1364,7 @@ def test_go_on_leaves_a_draft_with_no_work_left_alone(checkout: Path, status: st
 
 
 def test_go_on_links_the_run_url_it_is_given(checkout: Path) -> None:
-    gh = Gh(checkout, body="Status: working", comments=auto(8))
+    gh = Gh(checkout, body="Status: working", comments=auto(job_finish.ROUNDS))
 
     resume(gh, {**GO_ON_ENV, "RUN_URL": "https://example.com/run"})
 
@@ -1461,6 +1461,6 @@ def test_a_record_in_another_users_comment_is_not_what_started_the_job(checkout:
 
 
 def test_the_ceiling_holds_for_an_early_failure_that_moved(checkout: Path, tmp_path: Path) -> None:
-    gh, note = fail_early(checkout, started_by(tmp_path, mark(head="b2")), auto(8, mark(head="b2")), commit=True)
+    gh, note = fail_early(checkout, started_by(tmp_path, mark(head="b2")), auto(job_finish.ROUNDS, mark(head="b2")), commit=True)
 
-    assert_asked(gh, note, "asked: not done after 8 jobs")
+    assert_asked(gh, note, "asked: not done after 12 jobs")

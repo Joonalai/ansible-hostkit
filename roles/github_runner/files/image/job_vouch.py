@@ -114,8 +114,8 @@ NOT_VOUCHING = {f"{BOT}:proposed", f"{BOT}:waiting"}
 # and -retry's, loosely, in case of other spacing.
 AUTO = re.compile(rf"{re.escape(BOT)}:auto-")
 # The most jobs the bot's marked comments may start in a row, all kinds
-# together: continue eight, rebase and retry three each, and a few of the rest.
-MAX_UNASKED = 18
+# together: continue twelve, rebase and retry three each, and a few of the rest.
+MAX_UNASKED = 22
 GUARDED = re.compile(r"\bgit\b[^;&|]*\bpush\b|\bgh\s+(pr|issue|api)\b|\bclaude-job-pr-comments\b")
 
 COMMENT = """Claude has stopped and will not act on #{number}: {reason}

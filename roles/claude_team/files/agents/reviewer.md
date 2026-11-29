@@ -39,7 +39,9 @@ The lead asks for one of two rounds:
 - **A review**, the first: the whole change, as above, every finding at
   once. A change the user asked for after an approval gets a review of
   that change alone: the lead gives you the commit you approved, and you
-  read `git diff <commit>..HEAD`.
+  read `git diff <commit>..HEAD`. A large change may come in layers, each
+  reviewed as it is done: the lead gives you the commit the layer starts
+  at and the acceptance lines it completes. Review `git diff <commit>..HEAD` as above; what a later layer is to add is no finding.
 - **A check**, every round after a review: the lead gives you your
   earlier findings and the commit you reviewed. Read only
   `git diff <commit>..HEAD`, the fix, and say for each finding whether it
