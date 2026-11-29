@@ -49,11 +49,14 @@ a rerun it could not make leaves the next lead a failure it sees as
 before.
 
 As the hook it lets every command through except `gh pr ready`, which it
-blocks, exit 2, unless the named PR's branch has every commit of its base
-and its checks have all finished and none failed. A branch behind its base
-was checked against a base that is no longer there, so green says little.
-Anything it cannot read is a refusal, so a PR it cannot vouch for stays a
-draft, which is the visible way to be wrong. A `--undo` passes.
+blocks, exit 2, unless the named PR merges with its base and its checks
+have all finished and none failed. A branch only behind its base passes:
+asking for its head sent every queued PR round again after each merge, so
+the owner accepts that green was tested against a slightly older base. It
+reads GitHub's `mergeable`, which says nothing for a while after a push,
+so it asks again a few times, and then lets the checks decide. Anything it
+cannot read is a refusal, so a PR it cannot vouch for stays a draft, which
+is the visible way to be wrong. A `--undo` passes.
 
 The hook also blocks it while someone on the allow-list has asked for more
 on the PR since this job's run was created: a `@<bot>` comment, review
@@ -127,6 +130,10 @@ STAMP = re.compile(r"^\S*\d{4}-\d\d-\d\dT[\d:.]+Z\s?")
 MENTION = f"@{BOT}".lower()
 FIX = "Fix what you can. What stays red stays a draft: say which check and why in your comment."
 # Where someone can ask on a PR, and when each says it was written.
+# How often, and how far apart, GitHub is asked whether a PR merges.
+TRIES, WAIT = 4, 5
+# What GitHub's `mergeable` can say.
+MERGEABLE = ("MERGEABLE", "CONFLICTING", "UNKNOWN")
 # `--waiting` and the PR's number.
 WAITING_ARGUMENTS = 2
 
@@ -309,18 +316,24 @@ def named(arguments: str, env: Mapping[str, str]) -> tuple[str | None, str]:
     return number, repo
 
 
-def behind(number: str, repo: str, run: Run = sh) -> tuple[str, int]:
-    """The PR's base branch, and how many of its commits the head lacks."""
-    done = run("gh", "pr", "view", number, "-R", repo, "--json", "baseRefName,headRefOid")
-    try:
-        pr = json.loads(done.stdout)
-        base, head = pr["baseRefName"], pr["headRefOid"]
-    except (ValueError, KeyError, TypeError):
-        raise Unreadable((done.stderr or done.stdout).strip()[:300]) from None
-    done = run("gh", "api", f"repos/{repo}/compare/{base}...{head}", "--jq", ".behind_by")
-    if done.returncode or not done.stdout.strip().isdigit():
-        raise Unreadable((done.stderr or done.stdout).strip()[:300])
-    return cast("str", base), int(done.stdout)
+def mergeable(number: str, repo: str, run: Run = sh, sleep: Callable[[float], object] = time.sleep) -> tuple[str, str]:
+    """The PR's base branch, and what GitHub says of merging the two, asked
+    again while it says UNKNOWN.
+    """
+    for attempt in range(TRIES):
+        if attempt:
+            sleep(WAIT)
+        done = run("gh", "pr", "view", number, "-R", repo, "--json", "baseRefName,mergeable")
+        try:
+            pr = json.loads(done.stdout)
+            base, said = pr["baseRefName"], pr["mergeable"]
+        except (ValueError, KeyError, TypeError):
+            raise Unreadable((done.stderr or done.stdout).strip()[:300]) from None
+        if done.returncode or said not in MERGEABLE:
+            raise Unreadable((done.stderr or done.stdout).strip()[:300])
+        if said != "UNKNOWN":
+            break
+    return cast("str", base), cast("str", said)
 
 
 def asked_since(number: str, repo: str, env: Mapping[str, str], run: Run = sh) -> list[str]:
@@ -357,7 +370,13 @@ def asked_since(number: str, repo: str, env: Mapping[str, str], run: Run = sh) -
     return [url for _, url in sorted(found)]
 
 
-def refusal(arguments: str, env: Mapping[str, str], run: Run = sh, fix: str = FIX) -> str | None:
+def refusal(
+    arguments: str,
+    env: Mapping[str, str],
+    run: Run = sh,
+    fix: str = FIX,
+    sleep: Callable[[float], object] = time.sleep,
+) -> str | None:
     """Why the PR a `gh pr ready` names may not be marked ready, or None.
     fix is what the lead is told to do about red or unfinished checks.
     """
@@ -376,21 +395,23 @@ def refusal(arguments: str, env: Mapping[str, str], run: Run = sh, fix: str = FI
             "That started a job of its own, which comes after this one, so leave the PR a draft and "
             "say in your comment that the next job takes what was asked."
         )
-    reason = unready(number, repo, env, run)
+    reason = unready(number, repo, env, run, sleep)
     if reason is not None:
         return f"{reason} {fix}".strip()
     return untried(number, repo, run)
 
 
-def unready(number: str, repo: str, env: Mapping[str, str], run: Run = sh) -> str | None:
+def unready(
+    number: str, repo: str, env: Mapping[str, str], run: Run = sh, sleep: Callable[[float], object] = time.sleep,
+) -> str | None:
     """Why the PR's branch or checks are not ready, or None."""
     try:
-        base, missing = behind(number, repo, run)
+        base, said = mergeable(number, repo, run, sleep)
     except Unreadable as error:
-        return f"whether {repo}#{number} is behind its base could not be read ({error})."
-    if missing:
+        return f"whether {repo}#{number} conflicts with its base could not be read ({error})."
+    if said == "CONFLICTING":
         return (
-            f"{repo}#{number} is {missing} commit(s) behind `{base}`: `git fetch origin {base}`, "
+            f"{repo}#{number} conflicts with `{base}`: `git fetch origin {base}`, "
             f"`git rebase origin/{base}`, run the tests, push, and wait for the checks with "
             f"`claude-job-checks {number} -R {repo}` before marking it ready."
         )
@@ -681,7 +702,7 @@ def ready(
         # The gate reads them again, and refuses what it cannot read.
         with contextlib.suppress(Unreadable):
             wait(number, repo, env, run, clock, sleep)
-    reason = refusal(pr, env, run, fix="")
+    reason = refusal(pr, env, run, fix="", sleep=sleep)
     if reason is not None:
         print(reason)
         return 1

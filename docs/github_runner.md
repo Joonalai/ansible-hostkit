@@ -100,6 +100,20 @@ sequenceDiagram
     U->>U: empty the work folder, start again
 ```
 
+## Ready pull requests
+
+The lead marks a pull request ready only through a gate in the image: its
+checks are green, it does not conflict with its base, and nobody on the
+allow-list has asked for more since the job started. A level with the
+tester also needs the tester's pass. A branch that is only behind its base
+is ready as it is, so a green pull request may have been tested against a
+slightly older base, and two changes that merge cleanly can still break
+each other. The default branch's own CI is what catches that.
+
+A failed, cancelled or timed out check that the lead believes is not its
+change's is rerun once per head. A rerun that could rerun nothing does not
+count.
+
 ## Previews
 
 A job's preview is the slot's stack on an [`executor`](executor.md)
