@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Push a workbench branch, open or edit its PR, comment or label, as the user.
+"""Push a workbench branch, open or edit its PR, comment, label or move, as the user.
 
 Runs as the gate account, the only one that can read the write token. Each
 repository has a socket of its own, mounted into that repository's
@@ -16,6 +16,7 @@ last line with its exit status:
     ["pr", "feat/3-runs"] or ["pr-edit", "12"]   then {"title": ..., "body": ...}
     ["comment", "12"]   then {"body": ...}
     ["label", "12", "add", "bug"] or ["label", "12", "remove", "bug"]
+    ["status", "12", "In progress"]
     ["check"]
 
 Root, and the play, run the same actions directly:
@@ -41,8 +42,15 @@ the default branch. Hence what it will do and nothing else:
 - where the repository's config opts in, comment on an issue or PR of it,
   or put on or take off one of the labels it already has. A comment is
   checked as a PR's text is, and holds no hidden mark. No comment is edited
-  or deleted, no review is submitted, no label is created. These share
-  MAX_WRITES an hour per repository, and each is logged in the journal.
+  or deleted, no review is submitted, no label is created;
+- where the config names the repository's project board, set the Status of
+  an issue of it that is already on that board to one of its columns, and
+  write no other field. It adds nothing to a board: its token cannot see a
+  private issue to add it. That token is a classic one, and the gate uses
+  it only while GitHub says its scopes are PROJECT_SCOPE and nothing else.
+
+Comments, labels and moves share MAX_WRITES an hour per repository, and
+each is logged in the journal.
 
 A comment or a label from the user is what starts the runner's jobs and
 overrides its decisions, so a repository that opts in lets its sessions do
@@ -83,6 +91,17 @@ MAX_REQUEST = 4096
 MAX_WRITES = 20
 WRITE_WINDOW = 3600
 LABELS_PER_PAGE = 100
+ITEMS_PER_PAGE = 100
+MAX_ITEM_PAGES = 100
+PROJECT_SCOPE = "project"
+BOARD = """query($owner: String!, $number: Int!) {
+  user(login: $owner) { projectV2(number: $number) { id field(name: "Status") {
+    ... on ProjectV2SingleSelectField { id options { id name } } } } }
+}"""
+MOVE = """mutation($project: ID!, $item: ID!, $field: ID!, $option: String!) {
+  updateProjectV2ItemFieldValue(input: {projectId: $project, itemId: $item, fieldId: $field,
+    value: {singleSelectOptionId: $option}}) { projectV2Item { id } }
+}"""
 WORKFLOWS = re.compile(r"^\.github/workflows/")
 # What starts the hidden comment the runner's own marks are written in.
 HIDDEN_MARK = "<!--"
@@ -122,24 +141,32 @@ def read_workflow_token(config: Config, name: str) -> str | None:
         return file.read().strip()
 
 
-def api(
-    config: Config, method: str, path: str, body: dict[str, Any] | None = None, opener: Opener = urllib.request.urlopen,
-) -> Any:  # noqa: ANN401 - whatever JSON GitHub answers
-    """One call to GitHub's API with the write token, and its answer as parsed JSON."""
-    # The address is the config's, which root owns, never the client's.
+# The method, the address, the body and the token are each call's own.
+def send(
+    method: str, url: str, token: str, body: dict[str, Any] | None = None, opener: Opener = urllib.request.urlopen,
+) -> tuple[Any, Any]:
+    """One call to GitHub's API: its answer as parsed JSON, and the answer's headers."""
+    # The address starts with the config's, which root owns, never the client's.
     req = urllib.request.Request(  # noqa: S310
-        config["api"] + path,
+        url,
         method=method,
         data=None if body is None else json.dumps(body).encode(),
         headers={
             "Accept": "application/vnd.github+json",
-            "Authorization": f"Bearer {read_token(config)}",
+            "Authorization": f"Bearer {token}",
             "X-GitHub-Api-Version": "2022-11-28",
             "User-Agent": "workbench-gate",
         },
     )
     with opener(req, timeout=30) as response:
-        return json.load(response)
+        return json.load(response), response.headers
+
+
+def api(
+    config: Config, method: str, path: str, body: dict[str, Any] | None = None, opener: Opener = urllib.request.urlopen,
+) -> Any:  # noqa: ANN401 - whatever JSON GitHub answers
+    """One call to GitHub's API with the write token, and its answer as parsed JSON."""
+    return send(method, config["api"] + path, read_token(config), body, opener)[0]
 
 
 def default_branch(config: Config, repo: str, opener: Opener = urllib.request.urlopen) -> str:
@@ -415,7 +442,7 @@ def check_opted_in(config: Config, name: str, key: str) -> None:
         raise Refused(f"{key} is not turned on for {config['repos'][name]['repo']}")
 
 
-def check_issue(config: Config, repo: str, number: str, opener: Opener = urllib.request.urlopen) -> None:
+def check_issue(config: Config, repo: str, number: str, opener: Opener = urllib.request.urlopen) -> dict[str, Any]:
     """Refuse anything but the number of an issue or PR of this repository.
 
     GitHub redirects a transferred issue to its new repository, so what it
@@ -426,6 +453,7 @@ def check_issue(config: Config, repo: str, number: str, opener: Opener = urllib.
     found = api(config, "GET", f"/repos/{repo}/issues/{number}", opener=opener)
     if found["repository_url"].casefold() != f"{config['api']}/repos/{repo}".casefold():
         raise Refused(f"#{number} is not an issue or PR of {repo}")
+    return cast("dict[str, Any]", found)
 
 
 def count_write(config: Config, name: str, what: str) -> None:
@@ -502,22 +530,106 @@ def label(  # noqa: PLR0913, PLR0917
     return f"removed {found!r} from #{number}"
 
 
+def project_token(config: Config) -> str:
+    """The board's token, from the file the gate account alone reads."""
+    with open(config["project_token"]) as token_file:
+        return token_file.read().strip()
+
+
+def graphql(config: Config, query: str, variables: dict[str, Any], opener: Opener) -> tuple[Any, Any]:
+    """One GraphQL call with the board's token: its data and the headers."""
+    answer, headers = send(
+        "POST", f"{config['api']}/graphql", project_token(config), {"query": query, "variables": variables}, opener,
+    )
+    if answer.get("errors"):
+        raise Refused(f"GitHub refused: {'; '.join(error.get('message', '?') for error in answer['errors'])}")
+    return answer["data"], headers
+
+
+def read_board(config: Config, name: str, opener: Opener = urllib.request.urlopen) -> dict[str, Any]:
+    """The repository's board: its node ID and its Status field with the columns.
+
+    Refused unless the token's scopes are PROJECT_SCOPE alone. A classic
+    token with "repo" would work too, and write to every repository of the
+    user's.
+    """
+    board = config["repos"][name]["project"]
+    data, headers = graphql(config, BOARD, {"owner": board["owner"], "number": board["number"]}, opener)
+    scopes = {scope.strip() for scope in (headers.get("X-OAuth-Scopes") or "").split(",") if scope.strip()}
+    if scopes != {PROJECT_SCOPE}:
+        has = ", ".join(sorted(scopes)) or "none GitHub names"
+        raise Refused(f"the board's token must be a classic one with the {PROJECT_SCOPE!r} scope alone; its scopes: {has}")
+    project = (data.get("user") or {}).get("projectV2")
+    if not project or not (project.get("field") or {}).get("options"):
+        raise Refused(f"{board['owner']} has no project {board['number']} with a Status field")
+    return cast("dict[str, Any]", project)
+
+
+def next_page(config: Config, headers: Any) -> str | None:  # noqa: ANN401 - urllib's headers, or a test's mapping
+    """The address of the next page, only when it is on the configured API."""
+    found = re.search(r'<([^>]+)>; rel="next"', headers.get("Link") or "")
+    if not found or not found[1].startswith(f"{config['api']}/"):
+        return None
+    return str(found[1])
+
+
+def find_item(config: Config, name: str, number: str, opener: Opener = urllib.request.urlopen) -> str:
+    """The node ID of the board's item for this repository's issue, or refuse.
+
+    Through REST: GraphQL hides a private issue's content from a token
+    without "repo", and REST does not.
+    """
+    repo = config["repos"][name]["repo"]
+    board = config["repos"][name]["project"]
+    wanted = f"{config['api']}/repos/{repo}/issues/{number}".casefold()
+    url: str | None = f"{config['api']}/users/{board['owner']}/projectsV2/{board['number']}/items?per_page={ITEMS_PER_PAGE}"
+    for _ in range(MAX_ITEM_PAGES):
+        if url is None:
+            break
+        items, headers = send("GET", url, project_token(config), opener=opener)
+        for item in items:
+            if ((item.get("content") or {}).get("url") or "").casefold() == wanted:
+                return cast("str", item["node_id"])
+        url = next_page(config, headers)
+    raise Refused(f"#{number} is not on the project board, and the gate adds nothing to it; add it on GitHub first")
+
+
+def move(config: Config, name: str, number: str, column: str, opener: Opener = urllib.request.urlopen) -> str:
+    """Set the board's Status of an issue of the repository that is on it already."""
+    check_opted_in(config, name, "project")
+    repo = config["repos"][name]["repo"]
+    if "pull_request" in check_issue(config, repo, number, opener):
+        raise Refused(f"#{number} is a PR; only an issue is moved")
+    board = read_board(config, name, opener)
+    columns = {option["name"].casefold(): option for option in board["field"]["options"]}
+    option = columns.get(column.casefold())
+    if option is None:
+        names = ", ".join(each["name"] for each in board["field"]["options"])
+        raise Refused(f"the board has no column {column!r}; it has {names}")
+    item = find_item(config, name, number, opener)
+    count_write(config, name, f"#{number}: status {option['name']!r}")
+    graphql(config, MOVE, {"project": board["id"], "item": item, "field": board["field"]["id"], "option": option["id"]}, opener)
+    return f"moved #{number} to {option['name']!r}"
+
+
 def check(config: Config, name: str, opener: Opener = urllib.request.urlopen) -> str:
     """What GitHub says the repository is, and whether the token may push to it."""
     repo = config["repos"][name]["repo"]
     answer = api(config, "GET", f"/repos/{repo}", opener=opener)
-    return json.dumps(
-        {"repo": answer["full_name"], "default_branch": answer["default_branch"], "push": answer.get("permissions", {}).get("push")},
-    )
+    seen = {"repo": answer["full_name"], "default_branch": answer["default_branch"], "push": answer.get("permissions", {}).get("push")}
+    if config["repos"][name].get("project"):
+        seen["columns"] = [option["name"] for option in read_board(config, name, opener)["field"]["options"]]
+    return json.dumps(seen)
 
 
 USAGE = (
     "usage: workbench-gate push <name> <branch> [--force] | pr <name> <branch> | pr-edit <name> <number>"
-    " | comment <name> <number> | label <name> <number> add|remove <label> | check <name> | serve <name>"
+    " | comment <name> <number> | label <name> <number> add|remove <label> | status <name> <number> <column>"
+    " | check <name> | serve <name>"
 )
 
 # How many words each action takes, itself and the repository's name included.
-SHAPES = {"push": (3, 4), "pr": (3,), "pr-edit": (3,), "comment": (3,), "label": (5,), "check": (2,)}
+SHAPES = {"push": (3, 4), "pr": (3,), "pr-edit": (3,), "comment": (3,), "label": (5,), "status": (4,), "check": (2,)}
 
 
 def act(config: Config, argv: list[str], stdin: IO[Any] | None, opener: Opener) -> str:
@@ -529,6 +641,7 @@ def act(config: Config, argv: list[str], stdin: IO[Any] | None, opener: Opener) 
         "pr-edit": lambda: edit_pr(config, name, rest[0], stdin or sys.stdin, opener),
         "comment": lambda: comment(config, name, rest[0], stdin or sys.stdin, opener),
         "label": lambda: label(config, name, rest[0], rest[1], rest[2], opener),
+        "status": lambda: move(config, name, rest[0], rest[1], opener),
         "check": lambda: check(config, name, opener),
     }
     return actions[action]()
@@ -597,7 +710,8 @@ def read_request(conn: IO[bytes]) -> list[str]:
     if not isinstance(request, list) or not request or not all(isinstance(argument, str) for argument in request):
         raise Refused(
             'the request wants one line, a JSON list: ["push", "<branch>"], ["pr", "<branch>"], ["pr-edit", "<number>"], '
-            '["comment", "<number>"], ["label", "<number>", "add" or "remove", "<label>"] or ["check"]',
+            '["comment", "<number>"], ["label", "<number>", "add" or "remove", "<label>"], '
+            '["status", "<number>", "<column>"] or ["check"]',
         )
     return cast("list[str]", request)
 

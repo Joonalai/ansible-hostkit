@@ -110,6 +110,14 @@ What the gate holds to:
   is logged in the gate's journal. No comment is edited or deleted, no
   review is submitted, so the user's pending review stays theirs, and no
   issue is created, closed or edited.
+- **Moving an issue on a project board is opt-in**, with the entry's
+  `project:`. The gate sets the Status of an issue of the socket's
+  repository to one of the board's columns, and writes no other field. It
+  only moves: an issue not on the board is refused, since the token cannot
+  see a private issue to add it. The board's own "Auto-add to project"
+  workflow, or the user, puts issues there. The token is a classic one with
+  the `project` scope alone, and the gate refuses one with any other. Moves
+  count towards the same 20 an hour.
 
 ## What the host must provide
 
@@ -141,6 +149,10 @@ The role also needs:
   without writing: the first comment is the test.
   Neither gets Workflows. A third, optional, adds Workflows for the
   repositories that ask for it.
+- **A classic token with the `project` scope alone**, where an entry names
+  a `project`: a fine-grained token cannot reach a user's project. It
+  writes every project of the user's and reads their items, private
+  issues' text included, so only the gate reads it.
 - **A play of its own**, with the account as play vars, so `claude_code`
   installs for `bench` and not for its default account.
 
@@ -191,6 +203,9 @@ workbench_repositories:
     executor: stacks       # optional: the executor instance of its stacks
     comments: true         # optional: sessions may comment, as the user
     labels: true           # optional: and add and remove its labels
+    project:               # optional: and move its issues on this board
+      owner: example       # the user whose project it is
+      number: 1
 ```
 
 A repository that names an [`executor`](executor.md) instance is its
@@ -243,6 +258,7 @@ The most used of the optional ones:
 | `workbench_container_memory_max` | `1536M`                   | Memory of one repository's container                         |
 | `workbench_capacity`             | `3`                       | Sessions at once per repository                              |
 | `workbench_workflow_token`       | none                      | The token for pushes that touch a workflow                   |
+| `workbench_project_token`        | none                      | The classic token, `project` alone, that moves issues        |
 | `workbench_branch_pattern`       | a type, a slash and words | The branches the gate pushes                                 |
 | `workbench_forbidden`            | Claude's trailers         | What the gate refuses in a commit message or PR text         |
 | `workbench_forbidden_paths`      | the workbench's own files | Paths no commit may touch                                    |

@@ -1,11 +1,12 @@
 #!/usr/bin/python3 -I
-"""Push the current branch, open or edit its PR, comment or label, through the gate.
+"""Push the current branch, open or edit its PR, comment, label or move, through the gate.
 
     bench-git push [--force]
     bench-git pr --title <title> [--body-file <file>]
     bench-git pr-edit <number> [--title <title>] [--body-file <file>]
     bench-git comment <number> < body
     bench-git label <number> add|remove <label>
+    bench-git status <issue> <column>
     bench-git check
 
 Run in the workbench's container, in a checkout of its repository. The
@@ -15,8 +16,8 @@ only packs it up. The gate's socket is the repository's own, mounted into
 this container alone, so the gate knows the repository already: what
 crosses is the action, the branch checked out, and a git bundle of that
 branch, the PR's title and body or a comment's body as JSON, or a label's
-name. comment and label work only where the repository's entry turns them
-on.
+name. comment, label and status work only where the repository's entry
+turns them on. status moves an issue already on the project board.
 
 --force replaces the branch on GitHub, but the gate allows it only while
 GitHub still has what the workbench itself last pushed there: a branch
@@ -120,7 +121,8 @@ def text(title: str | None, body_file: str | None) -> bytes:
     return json.dumps(fields, ensure_ascii=False).encode()
 
 
-def main(argv: list[str], connect: Callable[[], socket.socket] = connect) -> int:
+# One return per subcommand.
+def main(argv: list[str], connect: Callable[[], socket.socket] = connect) -> int:  # noqa: PLR0911
     """Parse the command line, hand the action to the gate, and return its status."""
     parser = argparse.ArgumentParser(prog="bench-git", description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="action", required=True)
@@ -137,6 +139,9 @@ def main(argv: list[str], connect: Callable[[], socket.socket] = connect) -> int
     label.add_argument("number")
     label.add_argument("change", choices=["add", "remove"])
     label.add_argument("label")
+    status = sub.add_parser("status")
+    status.add_argument("number")
+    status.add_argument("column")
     sub.add_parser("check")
     args = parser.parse_args(argv)
 
@@ -151,6 +156,8 @@ def main(argv: list[str], connect: Callable[[], socket.socket] = connect) -> int
         return gate("comment", args.number, data=body, connect=connect)
     if args.action == "label":
         return gate("label", args.number, args.change, args.label, connect=connect)
+    if args.action == "status":
+        return gate("status", args.number, args.column, connect=connect)
     return gate("check", connect=connect)
 
 

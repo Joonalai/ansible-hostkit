@@ -55,6 +55,18 @@
       and the same for workbench_write_token. The role's CLAUDE.md has the
       rest.
 
+- name: Refuse a project board without its token
+  when:
+    - workbench_tokens_required | bool
+    - workbench_project_token | length == 0
+    - workbench_repositories | selectattr('project', 'defined') | list | length > 0
+  ansible.builtin.fail:
+    msg: >-
+      A repository names a project board, but workbench_project_token is
+      empty. Make a classic personal access token with the "project" scope
+      and no other, and put it in the inventory's vault. The gate refuses
+      one with more.
+
 # The skills a repository may opt into, each a <name>/SKILL.md in
 # claude_team's files/repo_skills/, as the runner lists them.
 - name: List the skills a repository may opt into
@@ -79,12 +91,19 @@
       - item.skills | default([]) | difference(workbench_repo_skills) | length == 0
       - item.comments | default(false) is boolean
       - item.labels | default(false) is boolean
+      - >-
+        item.project is not defined
+        or (item.project is mapping
+            and item.project.keys() | sort == ['number', 'owner']
+            and item.project.owner is match('^[A-Za-z0-9-]+$')
+            and item.project.number | string is match('^[1-9][0-9]*$'))
     fail_msg: >-
       {{ item }}: a repository wants a name of lowercase letters, digits and
       dashes, which becomes its container's and checkout's name, a
       repository as owner/name, and optionally packages, a list of Debian
       package names, an executor instance's name, skills, a list from
-      {{ workbench_repo_skills }}, and comments and labels as booleans.
+      {{ workbench_repo_skills }}, comments and labels as booleans, and a
+      project as the owner, a user, and number of their board.
     quiet: true
   loop: "{{ workbench_repositories }}"
   loop_control:
@@ -194,6 +213,27 @@
   no_log: true
   become: true
 
+# A classic token, "project" alone, used only to move issues on a board.
+- name: Install the project token
+  when:
+    - workbench_project_token | length > 0
+    - workbench_repositories | selectattr('project', 'defined') | list | length > 0
+  ansible.builtin.copy:
+    content: "{{ workbench_project_token | trim }}\n"
+    dest: "{{ workbench_gate_config_dir }}/project-token"
+    owner: "{{ workbench_gate_user }}"
+    group: "{{ workbench_gate_user }}"
+    mode: "0400"
+  no_log: true
+  become: true
+
+- name: Remove the project token no repository needs
+  when: workbench_repositories | selectattr('project', 'defined') | list | length == 0
+  ansible.builtin.file:
+    path: "{{ workbench_gate_config_dir }}/project-token"
+    state: absent
+  become: true
+
 # Root's, and only readable by the gate: what it may push, as whom, where,
 # and the one uid it serves on its sockets.
 - name: Write the gate's config
@@ -203,6 +243,9 @@
       {%- for repo in workbench_repositories -%}
       {%- set entry = {'repo': repo.repo, 'comments': repo.comments | default(false),
                        'labels': repo.labels | default(false)} -%}
+      {%- if repo.project is defined -%}
+      {%- set _ = entry.update({'project': {'owner': repo.project.owner, 'number': repo.project.number | int}}) -%}
+      {%- endif -%}
       {%- if repo.workflows | default(false) and workbench_workflow_token | length > 0 -%}
       {%- set _ = entry.update({'workflow_token': workbench_gate_config_dir ~ '/workflow-token'}) -%}
       {%- endif -%}
@@ -212,6 +255,7 @@
   ansible.builtin.copy:
     content: >-
       {{ {'token': workbench_gate_config_dir ~ '/token',
+          'project_token': workbench_gate_config_dir ~ '/project-token',
           'api': 'https://api.github.com',
           'git_base': 'https://github.com',
           'state_dir': workbench_gate_dir,

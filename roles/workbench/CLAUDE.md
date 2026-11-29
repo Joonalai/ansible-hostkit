@@ -29,6 +29,15 @@ runner it shares a preview range with is
   write cannot be retried for ever. The journal line goes to
   `sys.__stderr__`: `serve` sends `sys.stderr` to the session. Merging is
   left out on purpose: the gate never touches a default branch.
+- **The board is moved, never added to.** A fine-grained token cannot reach
+  a user's project, and a classic one with `repo` writes every repository
+  of theirs, so the token is `project` alone and the gate checks
+  `X-OAuth-Scopes` says so. Tried against GitHub with such a token: it
+  reads the board, finds a private issue's item through REST's item list,
+  where GraphQL answers `content: null`, and sets its Status through
+  GraphQL; adding a private issue answers 404. REST's item filter found
+  nothing by number, so the gate reads the pages. A next page is followed
+  only on the configured API, or the token would go where the header says.
 - **The repository is the socket's.** `workbench-gate-<name>.socket` runs
   `workbench-gate serve <name>`, and is mounted into `workbench-<name>`
   alone; the client sends only the action and its arguments. A name in the

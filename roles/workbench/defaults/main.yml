@@ -58,6 +58,9 @@ workbench_git_email: ""
 #       skills: [gpu-models]   # optional, from claude_team's files/repo_skills/
 #       comments: true         # optional: its sessions may comment, as the user
 #       labels: true           # optional: and put its labels on and take them off
+#       project:               # optional: and move its issues on this board
+#         owner: example       # the user whose project it is
+#         number: 1
 #
 # comments and labels, both off by default, let the repository's sessions
 # comment on its issues and PRs, and add and remove labels it already has,
@@ -68,6 +71,12 @@ workbench_git_email: ""
 # comments to the forbidden patterns, refuses a hidden mark, creates no
 # label and allows 20 of the two together an hour per repository; that a
 # session does it only when asked is the rules' alone.
+#
+# project names a board of a user's, and lets the sessions set the Status of
+# the repository's issues on it, sharing the same limit. It needs
+# workbench_project_token. Issues are only moved, never added: the token
+# cannot see a private issue to add it, so turn on the board's own
+# "Auto-add to project" workflow, or add them on GitHub.
 #
 # instructions are how this box treats the repository, and go in the rules
 # every session reads, under the repository's own heading: the containers
@@ -185,6 +194,13 @@ workbench_browser_mcp:
 workbench_read_token: ""
 workbench_write_token: ""
 workbench_workflow_token: ""
+# And one more where an entry names a project: a classic token with the
+# "project" scope and no other, since a fine-grained one cannot reach a
+# user's project. Know what it opens: it writes every project of the user's,
+# and reads their items, private issues' titles and text included, so it is
+# readable by the gate alone, which moves one issue's Status with it and
+# refuses it if GitHub says it has any other scope.
+workbench_project_token: ""
 workbench_tokens_required: true
 
 # Branches the gate pushes: a type, a slash and lowercase words, as the
