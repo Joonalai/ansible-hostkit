@@ -4,6 +4,7 @@ import pathlib
 import subprocess
 import time
 from collections.abc import Iterable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, override
 
@@ -31,8 +32,10 @@ class Gh(list[tuple[str, ...]]):
         earlier: str = "",
         head: str = "a1",
         checks: Iterable[dict[str, str]] | None = (),
+        created: str = "2026-01-01T00:00:00Z",
     ) -> None:
         super().__init__()
+        self.created = created
         self.head, self.checks = head, None if checks is None else list(checks)
         self.firsts, self.refusal, self.earlier = list(firsts), refusal, earlier
         self.comments, self.notes, self.graph = list(comments), list(notes), None if graph is None else list(graph)
@@ -64,10 +67,12 @@ class Gh(list[tuple[str, ...]]):
             return json.dumps({"jobs": [{"id": 5, "runner_name": "other"}, {"id": 6, "runner_name": "slot-1"}]})
         if argv[1] == "api" and argv[2].endswith("/annotations"):
             return json.dumps([{"message": note} for note in self.notes])
-        if argv[1:3] == ("pr", "view") and "headRefOid,body,statusCheckRollup" in argv:
+        if argv[1:3] == ("pr", "view") and "headRefOid,body,statusCheckRollup,createdAt" in argv:
             if self.checks is None:
                 raise subprocess.CalledProcessError(1, argv, stderr="HTTP 502")
-            return json.dumps({"headRefOid": self.head, "body": self.body, "statusCheckRollup": self.checks})
+            return json.dumps({
+                "headRefOid": self.head, "body": self.body, "statusCheckRollup": self.checks, "createdAt": self.created,
+            })
         if argv[1:3] == ("pr", "view"):
             return json.dumps({"body": self.body, "isDraft": self.draft})
         if argv[1:3] == ("pr", "create"):
@@ -983,12 +988,18 @@ def test_a_runner_it_cannot_find_among_the_jobs_is_not_lost(checkout: Path, tmp_
     assert not gh.called("gh", "api", "repos/o/r/check-runs/6/annotations")
 
 
+def nothing_committed(settings: dict[str, str]) -> None:
+    settings["STARTED"] = str(int(time.time()) + 1)
+
+
 @pytest.mark.parametrize(
     "why",
     ["early", "cancelled", "done", "unset"],
 )
 def test_the_work_does_not_go_on_by_itself(checkout: Path, why: str) -> None:
     settings = going_on("cancelled" if why == "cancelled" else "failure", minutes_ago=20 if why == "early" else 90)
+    if why == "early":
+        nothing_committed(settings)
     if why == "unset":
         del settings["STARTED"]
     body = WORKING_BODY.replace("working", "done") if why == "done" else WORKING_BODY
@@ -1130,10 +1141,22 @@ def test_a_job_that_waits_says_it_stopped(checkout: Path) -> None:
     (checkout / "new.py").write_text("x = 1\n")
     gh = Gh(checkout, pr=PR_URL, body=WORKING_BODY)
 
+    job_finish.main(going_on("cancelled", minutes_ago=10), run=gh)
+
+    (note,) = [call[-1] for call in gh.called("gh", "pr", "comment")]
+    assert note.startswith("Stopped (cancelled). The work so far is on this PR")
+
+
+def test_an_early_failure_whose_leftover_work_the_finish_pushed_goes_on(checkout: Path) -> None:
+    subprocess.run(["git", "-C", str(checkout), "switch", "-q", "-c", "feat/3-thing"], check=True)
+    (checkout / "new.py").write_text("x = 1\n")
+    gh = Gh(checkout, pr=PR_URL, body=WORKING_BODY)
+
     job_finish.main(going_on("failure", minutes_ago=10), run=gh)
 
     (note,) = [call[-1] for call in gh.called("gh", "pr", "comment")]
-    assert note.startswith("Stopped (failure). The work so far is on this PR")
+    assert job_finish.AUTO in note
+    assert "The job ended early with work left" in note
 
 
 def committed_before(checkout: Path, minutes_ago: int) -> None:
@@ -1354,3 +1377,90 @@ def test_finish_refuses_arguments_it_does_not_know(checkout: Path, argv: list[st
 
     assert job_finish.cli(argv, GO_ON_ENV, run=gh) == 2
     assert list(gh) == []
+
+
+def stamp(minutes_ago: int) -> str:
+    return datetime.fromtimestamp(time.time() - minutes_ago * 60, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def event(tmp_path: Path, **payload: object) -> str:
+    path = tmp_path / "event.json"
+    path.write_text(json.dumps(payload))
+    return str(path)
+
+
+def started_by(tmp_path: Path, mark_: str, user: str = BOT) -> str:
+    body = f"@claude continue\n\n{job_finish.AUTO}\n{mark_}\n"
+    return event(tmp_path, comment={"user": {"id": int(user)}, "body": body})
+
+
+def commented_on_a_pr(tmp_path: Path, next_step: str) -> str:
+    return event(
+        tmp_path, issue={"pull_request": {"url": PR_URL}, "body": f"Level: claude · Status: done\nNext: {next_step}"},
+        comment={"user": {"id": int(ALLOWED)}, "body": "@claude continue"},
+    )
+
+
+def fail_early(
+    checkout: Path, event_path: str = "", comments: Iterable[str] = (), commit: bool = False, **pr: str,
+) -> tuple[Gh, str]:
+    settings = {**going_on("failure", minutes_ago=25), "GITHUB_WORKFLOW": "Claude", "GITHUB_EVENT_PATH": event_path}
+    if not commit:
+        nothing_committed(settings)
+    checks = [check()] if "green_ago" in pr else []
+    for each in checks:
+        each["completedAt"] = stamp(int(pr.pop("green_ago")) - 1)
+    gh = Gh(checkout, pr=PR_URL, body=WORKING_BODY, comments=comments, checks=checks, created=pr.get("created", stamp(600)))
+    job_finish.settle(gh, PR_URL, "failure", settings, now=int(settings["STARTED"]) + 25 * 60)
+    return gh, gh.called("gh", "pr", "comment", PR_URL)[-1][-1] if gh.called("gh", "pr", "comment") else ""
+
+
+def assert_goes_on(gh: Gh, note: str) -> None:
+    assert job_finish.AUTO in note
+    assert "The job ended early with work left" in note
+    assert not gh.called("gh", "pr", "edit")
+
+
+def assert_asked(gh: Gh, note: str, status: str = "asked: failure") -> None:
+    assert job_finish.AUTO not in note
+    (edit,) = gh.called("gh", "pr", "edit", PR_URL)
+    assert f"Status: {status}" in edit[edit.index("--body") + 1]
+
+
+@pytest.mark.parametrize("earlier", [mark(head="b2"), mark(step="engineer")], ids=["a new head", "Next rewritten"])
+def test_an_early_failure_that_moved_since_its_continue_goes_on(checkout: Path, tmp_path: Path, earlier: str) -> None:
+    assert_goes_on(*fail_early(checkout, started_by(tmp_path, earlier), auto(1, earlier)))
+
+
+def test_an_early_failure_that_turned_a_check_green_since_its_continue_goes_on(checkout: Path, tmp_path: Path) -> None:
+    assert_goes_on(*fail_early(checkout, started_by(tmp_path, mark()), auto(1, mark()), green_ago="5"))
+
+
+def test_an_early_failure_that_moved_nothing_since_its_continue_is_asked(checkout: Path, tmp_path: Path) -> None:
+    assert_asked(*fail_early(checkout, started_by(tmp_path, mark()), auto(1, mark())))
+
+
+def test_an_early_failure_that_committed_goes_on(checkout: Path, tmp_path: Path) -> None:
+    assert_goes_on(*fail_early(checkout, started_by(tmp_path, mark()), auto(1, mark()), commit=True))
+
+
+def test_a_first_job_that_opened_the_pr_and_failed_early_goes_on(checkout: Path) -> None:
+    assert_goes_on(*fail_early(checkout, created=stamp(-1)))
+
+
+def test_a_first_job_that_rewrote_next_and_failed_early_goes_on(checkout: Path, tmp_path: Path) -> None:
+    assert_goes_on(*fail_early(checkout, commented_on_a_pr(tmp_path, "engineer")))
+
+
+def test_a_first_job_that_moved_nothing_and_failed_early_is_asked(checkout: Path, tmp_path: Path) -> None:
+    assert_asked(*fail_early(checkout, commented_on_a_pr(tmp_path, "tester"), green_ago="90"))
+
+
+def test_a_record_in_another_users_comment_is_not_what_started_the_job(checkout: Path, tmp_path: Path) -> None:
+    assert_asked(*fail_early(checkout, started_by(tmp_path, mark(head="b2"), user=ALLOWED)))
+
+
+def test_the_ceiling_holds_for_an_early_failure_that_moved(checkout: Path, tmp_path: Path) -> None:
+    gh, note = fail_early(checkout, started_by(tmp_path, mark(head="b2")), auto(8, mark(head="b2")), commit=True)
+
+    assert_asked(gh, note, "asked: not done after 8 jobs")

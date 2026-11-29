@@ -347,8 +347,14 @@ account is set up by `rootless_account`.
     - For a Progress left at `working` it comments a marked
       `@<bot> continue` as the App's bot, which the workflow takes in
       place of a person's, when the lead ended well, a failed job used
-      half its time, or GitHub lost the runner, which its annotation on
-      the job says, and the work still moves. Each continue carries a
+      half its time or moved something before that, or GitHub lost the
+      runner, which its annotation on the job says, and the work still
+      moves. Early failures once all waited for the owner, and most of a
+      sample were Claude killed 20 to 30 minutes into work. Whether one
+      moved is read from a commit since the start, the continue the event
+      carries, or, for a job none started, the PR's creation, a check's
+      completion time and the Next the event's description had; a job
+      started from the issue has no earlier description to compare. Each continue carries a
       `<bot>:auto-state` mark with the head, the green checks and
       Progress's Next; a job after it that changed none of the three moved
       nothing, and `IDLE_ROUNDS`, two, in a row hand the PR over, as do
@@ -358,7 +364,8 @@ account is set up by `rootless_account`.
       mark is the bot's `auto-` kind, which the vouch hook keeps from the
       lead. A lead that rewords Next without doing it looks like movement,
       and only the ceiling stops that. Otherwise it turns it into `asked`,
-      a job someone cancelled and a failure early on among them, and work
+      a job someone cancelled and an early failure that moved nothing among
+      them, and work
       that stopped with a note of what the user can do with it.
       Never `stopped`: `claude-job-queue` continues a stopped draft by
       itself and never an asked one, so `stopped` is the lead's alone,

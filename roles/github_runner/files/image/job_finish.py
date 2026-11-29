@@ -59,9 +59,16 @@ commit of the job's on HEAD, nor one or work left uncommitted in a related
 repository: it judged the next step too long for its time, and four jobs
 of the same level in a row each did the same in under a minute, so the PR
 names the levels that give more time, or, past the longest, how to split
-the work. A failed one goes on only after at least half the job's time, a
-part cut off at its limit, so that a crash or a usage limit early on does
-not go round again. A cancelled one goes on when it was cut off at
+the work. A failed one goes on after at least half the job's time, a part
+cut off at its limit, and before that only when the job moved something, so
+that a crash that does nothing does not go round again, while a Claude
+killed 20 minutes into its work, which was once left to the owner, goes on:
+something committed since the job started, this script's own commit of
+what was left among it, or, against what the continue that started the job
+recorded, a new head, a check turned green or Next rewritten. A job no
+such continue started is compared with its own start: a PR it opened, a
+check that finished green since, or a Next other than the one its event
+carried. A cancelled one goes on when it was cut off at
 its part's limit, which GitHub ends as cancelled, or when GitHub gave up on
 the runner, which a wifi stall on the box does to every job at once and
 GitHub says in the job's annotation, never when someone cancelled the
@@ -140,7 +147,8 @@ It reads from the environment: OUTCOME (the Claude step's), RUNNER_TEMP
 issue's or PR's), DEFAULT_BRANCH, LEVEL (the labels' level, for the PR it
 opens), RUN_URL, BOT_NAME, BOT_EMAIL and GITHUB_RUN_ID, and for the related
 repositories CLAUDE_RELATED_REPOS, GITHUB_REPOSITORY and GITHUB_WORKSPACE,
-and GITHUB_EVENT_PATH for whether the job is on a PR. Going on by itself
+and GITHUB_EVENT_PATH for whether the job is on a PR, what its Progress
+said then and which continue started it. Going on by itself
 takes STARTED and MINUTES (claude-job-level's), CLAUDE_ALLOWED_IDS and
 CLAUDE_APP_BOT_ID, and GITHUB_WORKFLOW, whose own checks do not count;
 without the first four the work waits. gh finds its token in GH_TOKEN.
@@ -158,6 +166,7 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 
 # The bot's name, the consumer's: what a comment mentions to start a job,
 # and what the labels and the workflow's own marks begin with. The runner's
@@ -350,19 +359,41 @@ def digest(text: str) -> str:
     return hashlib.sha256(" ".join(text.split()).encode()).hexdigest()[:12]
 
 
-def state_of(run: Run, number: str, env: Env) -> State:
-    """The PR as it is now, its own workflow's checks left out."""
-    found = json.loads(run(
-        "gh", "pr", "view", number, "-R", env["GITHUB_REPOSITORY"], "--json", "headRefOid,body,statusCheckRollup",
+def view(run: Run, number: str, env: Env) -> dict[str, Any]:
+    """What GitHub says of the PR that movement is read from."""
+    return json.loads(run(
+        "gh", "pr", "view", number, "-R", env["GITHUB_REPOSITORY"],
+        "--json", "headRefOid,body,statusCheckRollup,createdAt",
     ))
-    steps = NEXT.findall(found.get("body") or "")
-    green = {
-        digest(f"{check.get('workflowName', '')}/{check.get('name') or check.get('context', '')}")
-        for check in found.get("statusCheckRollup") or []
+
+
+def step_of(text: str) -> str:
+    """The name of Progress's Next in a PR's body, or '' when it has none."""
+    steps = NEXT.findall(text)
+    return digest(steps[-1]) if steps else ""
+
+
+def green_checks(found: Mapping[str, Any], env: Env) -> list[dict[str, Any]]:
+    """The PR's green checks, its own workflow's left out."""
+    return [
+        check for check in found.get("statusCheckRollup") or []
         if "SUCCESS" in (check.get("conclusion"), check.get("state"))
         and check.get("workflowName") != env.get("GITHUB_WORKFLOW")
+    ]
+
+
+def state_from(found: Mapping[str, Any], env: Env) -> State:
+    """The state of the PR GitHub described."""
+    green = {
+        digest(f"{check.get('workflowName', '')}/{check.get('name') or check.get('context', '')}")
+        for check in green_checks(found, env)
     }
-    return State(head=found["headRefOid"], step=digest(steps[-1]) if steps else "", green=frozenset(green))
+    return State(head=found["headRefOid"], step=step_of(found.get("body") or ""), green=frozenset(green))
+
+
+def state_of(run: Run, number: str, env: Env) -> State:
+    """The PR as it is now."""
+    return state_from(view(run, number, env), env)
 
 
 def recorded(text: str) -> State | None:
@@ -384,6 +415,58 @@ def moved_on(last: State | None, now: State) -> State:
     moved = not same_head or now.step != last.step or bool(now.green - last.green)
     green = now.green | last.green if same_head else now.green
     return State(head=now.head, step=now.step, green=green, idle=0 if moved else last.idle + 1)
+
+
+def event_of(env: Env) -> dict[str, Any]:
+    """The event that started the job, or {} when there is none to read."""
+    path = env.get("GITHUB_EVENT_PATH", "")
+    if not path:
+        return {}
+    with open(path) as event_file:
+        return json.load(event_file)
+
+
+def started_by(event: Mapping[str, Any], env: Env) -> State | None:
+    """What the continue that started the job recorded, when one of the
+    bot's did.
+    """
+    comment = event.get("comment") or {}
+    if str((comment.get("user") or {}).get("id")) != env.get("CLAUDE_APP_BOT_ID"):
+        return None
+    return recorded(comment.get("body") or "")
+
+
+def since(stamp: str | None, started: int) -> bool:
+    """Whether a GitHub time is at or after the job's start."""
+    return bool(stamp) and datetime.fromisoformat(str(stamp)).timestamp() >= started
+
+
+def moved_early(run: Run, number: str, env: Env, now: float) -> bool:
+    """Whether a job that failed early moved something: a commit of its own,
+    or, on its PR, what the continue that started it did not have, or, for a
+    job none started, what was not there when it began. Best effort: what
+    cannot be read moved nothing, and the work waits.
+    """
+    if not idle(run, env, now):
+        return True
+    try:
+        event = event_of(env)
+        found = view(run, number, env)
+        before = started_by(event, env)
+        if before is not None:
+            return moved_on(before, state_from(found, env)).idle == 0
+        started = int(env["STARTED"])
+        if since(found.get("createdAt"), started):
+            return True
+        if any(since(check.get("completedAt"), started) for check in green_checks(found, env)):
+            return True
+        # A comment on a PR carries its description as it was then.
+        issue = event.get("issue") or {}
+        then = event.get("pull_request") or (issue if issue.get("pull_request") else None)
+        return then is not None and step_of(then.get("body") or "") != step_of(found.get("body") or "")
+    except (KeyError, TypeError, ValueError, OSError, subprocess.CalledProcessError) as error:
+        print(f"::warning::Could not tell whether #{number}'s job moved: {getattr(error, 'stderr', '') or error}")
+        return False
 
 
 def next_round(run: Run, number: str, env: Env) -> tuple[int, str]:
@@ -432,6 +515,11 @@ def part_ends(env: Env) -> float:
         return int(env["STARTED"]) + min(int(env["MINUTES"]), PART_MINUTES) * 60
 
 
+def early(env: Env, now: float) -> bool:
+    """Whether the job has had less than half its time."""
+    return now - int(env["STARTED"]) < int(env["MINUTES"]) * 60 / 2
+
+
 def idle(run: Run, env: Env, now: float) -> bool:
     """Whether the lead ended before half the job's time with nothing of
     this job's committed on HEAD, a rebase's included, in the checkout or
@@ -441,7 +529,7 @@ def idle(run: Run, env: Env, now: float) -> bool:
     before this is asked; a related repository's only after.
     """
     started = int(env["STARTED"])
-    if now - started >= int(env["MINUTES"]) * 60 / 2:
+    if not early(env, now):
         return False
     try:
         related = [("git", "-C", path) for _, path in siblings(env)]
@@ -461,14 +549,15 @@ def go_on(run: Run, pr: str, outcome: str, env: Env, now: float) -> tuple[int, s
     """
     if outcome not in ("success", "failure", "cancelled") or not env.get("STARTED", "") or not env.get("MINUTES", ""):
         return 0, ""
-    if outcome == "failure" and now - int(env["STARTED"]) < int(env["MINUTES"]) * 60 / 2:
+    number = pr.rstrip("/").rsplit("/", 1)[-1]
+    if outcome == "failure" and early(env, now) and not moved_early(run, number, env, now):
         return 0, ""
     if outcome == "success" and idle(run, env, now):
         return IDLE, ""
     if outcome == "cancelled" and abs(now - part_ends(env)) > CUT_OFF_SLACK and not lost(run, env):
         return 0, ""
     try:
-        return next_round(run, pr.rstrip("/").rsplit("/", 1)[-1], env)
+        return next_round(run, number, env)
     except (KeyError, ValueError, subprocess.CalledProcessError) as error:
         print(f"::warning::Could not count the rounds, so the work waits: {error}")
         return 0, ""
@@ -692,10 +781,12 @@ def settle(run: Run, pr: str, outcome: str, env: Env, now: float | None = None) 
     if not found.get("isDraft", True):
         run("gh", "pr", "edit", pr, "--body", with_status(text, "done"))
         return False
-    again, mark = go_on(run, pr, outcome, env, time.time() if now is None else now)
+    now = time.time() if now is None else now
+    again, mark = go_on(run, pr, outcome, env, now)
     if again > 0:
+        ended = "ended early" if outcome == "failure" and early(env, now) else "ran out of time"
         note = continue_note(
-            again, mark, "The job's time ran out with work left, so the work goes on in a new job by itself",
+            again, mark, f"The job {ended} with work left, so the work goes on in a new job by itself",
         ) + f" [Job run]({url})"
         run("gh", "pr", "comment", pr, "--body", note)
         return True
