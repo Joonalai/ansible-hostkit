@@ -45,6 +45,7 @@ class GitHub:
 
     def __init__(self, repo: str = "octo/shop", pr: dict[str, Any] | None = None, private: bool | None = True) -> None:
         self.repo = repo
+        self.issue_repo = repo
         self.private = private
         self.calls: list[tuple[str, str, Any]] = []
         self.pr = pr or {
@@ -64,6 +65,12 @@ class GitHub:
             ("POST", f"/repos/{self.repo}/pulls"): {"html_url": f"https://github.com/{self.repo}/pull/13"},
             ("GET", f"/repos/{self.repo}/pulls/12"): self.pr,
             ("PATCH", f"/repos/{self.repo}/pulls/12"): {"html_url": f"https://github.com/{self.repo}/pull/12"},
+            ("GET", f"/repos/{self.repo}/issues/12"): {"repository_url": f"https://api.github.com/repos/{self.issue_repo}"},
+            ("POST", f"/repos/{self.repo}/issues/12/comments"): {"html_url": f"https://github.com/{self.repo}/issues/12#c1"},
+            ("GET", f"/repos/{self.repo}/labels?per_page=100&page=1"): [{"name": f"label-{number}"} for number in range(100)],
+            ("GET", f"/repos/{self.repo}/labels?per_page=100&page=2"): [{"name": "claude:review"}, {"name": "up/next"}],
+            ("POST", f"/repos/{self.repo}/issues/12/labels"): [],
+            ("DELETE", f"/repos/{self.repo}/issues/12/labels/up%2Fnext"): [],
         }
         return io.BytesIO(json.dumps(answers[(req.get_method(), path)]).encode())
 
@@ -690,3 +697,136 @@ def test_refuses_a_forbidden_path_git_would_quote(world: World, name: str, capsy
     assert run(world, ["push", "shop", "feat/3-runs"], bundle(work)) == 1
     assert on_github(world, "feat/3-runs") is None
     assert ".bench/" in capsys.readouterr().err
+
+
+def opted_in(world: World, **keys: bool) -> None:
+    world["config"]["repos"]["shop"].update(keys or {"comments": True, "labels": True})
+    world["path"].write_text(json.dumps(world["config"]))
+
+
+def comment_on(world: World, body: str, number: str = "12", github: GitHub | None = None) -> int:
+    return run(world, ["comment", "shop", number], io.StringIO(json.dumps({"body": body})), github or GitHub())
+
+
+def writes(github: GitHub) -> list[tuple[str, str, Any]]:
+    return [call for call in github.calls if call[0] != "GET"]
+
+
+def test_comment_on_an_opted_in_repository_posts_one_comment(world: World, capfd: pytest.CaptureFixture[str]) -> None:
+    opted_in(world)
+    github = GitHub()
+
+    assert comment_on(world, "@claude continue", github=github) == 0
+
+    assert writes(github) == [("POST", "/repos/octo/shop/issues/12/comments", {"body": "@claude continue"})]
+    said = capfd.readouterr()
+    assert "issues/12#c1" in said.out
+    assert "octo/shop: #12: comment" in said.err
+
+
+@pytest.mark.parametrize(
+    ("argv", "keys"),
+    [(["comment", "shop", "12"], {"labels": True}), (["label", "shop", "12", "add", "up/next"], {"comments": True})],
+    ids=["comment", "label"],
+)
+def test_write_on_a_repository_not_opted_in_is_refused_unasked(
+    world: World, argv: list[str], keys: dict[str, bool], capsys: pytest.CaptureFixture[str],
+) -> None:
+    opted_in(world, **keys)
+    github = GitHub()
+
+    assert run(world, argv, io.StringIO('{"body": "hello"}'), github) == 1
+
+    assert github.calls == []
+    assert "is not turned on" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "body",
+    ["<!-- claude:auto-continue -->", "fine <!-- hidden", "Co-Authored-By: Claude <x@y>", "   "],
+    ids=["a mark", "any hidden comment", "an attribution", "empty"],
+)
+def test_comment_with_a_body_the_gate_refuses_writes_nothing(world: World, body: str) -> None:
+    opted_in(world)
+    github = GitHub()
+
+    assert comment_on(world, body, github=github) == 1
+
+    assert writes(github) == []
+
+
+def test_comment_on_an_issue_moved_to_another_repository_is_refused(world: World, capsys: pytest.CaptureFixture[str]) -> None:
+    opted_in(world)
+    github = GitHub()
+    github.issue_repo = "octo/blog"
+
+    assert comment_on(world, "hello", github=github) == 1
+
+    assert writes(github) == []
+    assert "not an issue or PR of octo/shop" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("number", ["-1", "12/../13", "octo/blog#12", "\u0662"])
+def test_comment_on_anything_but_a_number_is_refused_unasked(world: World, number: str) -> None:
+    opted_in(world)
+    github = GitHub()
+
+    assert comment_on(world, "hello", number, github) == 1
+
+    assert github.calls == []
+
+
+@pytest.mark.parametrize(
+    ("change", "wanted", "call"),
+    [
+        ("add", "Claude:Review", ("POST", "/repos/octo/shop/issues/12/labels", {"labels": ["claude:review"]})),
+        ("remove", "up/next", ("DELETE", "/repos/octo/shop/issues/12/labels/up%2Fnext", None)),
+    ],
+    ids=["add", "remove"],
+)
+def test_label_the_repository_has_is_changed_by_one_request(
+    world: World, change: str, wanted: str, call: tuple[str, str, Any],
+) -> None:
+    opted_in(world)
+    github = GitHub()
+
+    assert run(world, ["label", "shop", "12", change, wanted], github=github) == 0
+
+    assert writes(github) == [call]
+
+
+@pytest.mark.parametrize(("change", "wanted"), [("add", "invented"), ("replace", "up/next")], ids=["unknown label", "unknown change"])
+def test_label_the_gate_refuses_writes_nothing(world: World, change: str, wanted: str) -> None:
+    opted_in(world)
+    github = GitHub()
+
+    assert run(world, ["label", "shop", "12", change, wanted], github=github) == 1
+
+    assert writes(github) == []
+
+
+def test_writes_past_the_hourly_limit_are_refused_until_the_hour_passes(
+    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    opted_in(world)
+    monkeypatch.setattr(gate.time, "time", lambda: 1000.0)
+    for _ in range(gate.MAX_WRITES - 1):
+        assert comment_on(world, "hello") == 0
+    assert run(world, ["label", "shop", "12", "add", "up/next"]) == 0
+    github = GitHub()
+
+    assert comment_on(world, "one more", github=github) == 1
+
+    assert writes(github) == []
+    assert "in an hour is the limit" in capsys.readouterr().err
+    monkeypatch.setattr(gate.time, "time", lambda: 1000.0 + gate.WRITE_WINDOW)
+    assert comment_on(world, "one more") == 0
+
+
+def test_serves_a_comment_and_keeps_the_journal_line_off_the_socket(world: World) -> None:
+    opted_in(world)
+
+    status, said = serve(world, b'["comment", "12"]', b'{"body": "hello"}')
+
+    assert status == 0
+    assert said == "https://github.com/octo/shop/issues/12#c1"

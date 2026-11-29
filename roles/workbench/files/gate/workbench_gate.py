@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Push a workbench branch, or open or edit its PR, as the user.
+"""Push a workbench branch, open or edit its PR, comment or label, as the user.
 
 Runs as the gate account, the only one that can read the write token. Each
 repository has a socket of its own, mounted into that repository's
@@ -14,6 +14,8 @@ last line with its exit status:
 
     ["push", "feat/3-runs"] or ["push", "feat/3-runs", "--force"]   then a bundle
     ["pr", "feat/3-runs"] or ["pr-edit", "12"]   then {"title": ..., "body": ...}
+    ["comment", "12"]   then {"body": ...}
+    ["label", "12", "add", "bug"] or ["label", "12", "remove", "bug"]
     ["check"]
 
 Root, and the play, run the same actions directly:
@@ -35,7 +37,16 @@ the default branch. Hence what it will do and nothing else:
   those commits pass every check above, the default branch's included;
 - open a PR from such a branch, a draft on a public repository, and edit
   the title or body of an open PR whose head is such a branch, with the
-  same check on the text. Marking a draft ready is the user's alone.
+  same check on the text. Marking a draft ready is the user's alone;
+- where the repository's config opts in, comment on an issue or PR of it,
+  or put on or take off one of the labels it already has. A comment is
+  checked as a PR's text is, and holds no hidden mark. No comment is edited
+  or deleted, no review is submitted, no label is created. These share
+  MAX_WRITES an hour per repository, and each is logged in the journal.
+
+A comment or a label from the user is what starts the runner's jobs and
+overrides its decisions, so a repository that opts in lets its sessions do
+both with the user's authority.
 
 It never runs git in the workbench's checkout, whose config and hooks are
 the workbench's to write. What crosses is a git bundle on stdin, fetched into
@@ -56,7 +67,9 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from typing import IO, Any, cast
@@ -66,7 +79,13 @@ MAX_BUNDLE = 200 * 1024 * 1024
 MAX_TITLE = 256
 MAX_BODY = 65536
 MAX_REQUEST = 4096
+# Comments, labels and moves together, per repository.
+MAX_WRITES = 20
+WRITE_WINDOW = 3600
+LABELS_PER_PAGE = 100
 WORKFLOWS = re.compile(r"^\.github/workflows/")
+# What starts the hidden comment the runner's own marks are written in.
+HIDDEN_MARK = "<!--"
 # How many arguments a push has with --force after its name and branch, and
 # how many the script has when systemd starts it as "serve <name>".
 ARGS_WITH_FORCE = 4
@@ -105,7 +124,7 @@ def read_workflow_token(config: Config, name: str) -> str | None:
 
 def api(
     config: Config, method: str, path: str, body: dict[str, Any] | None = None, opener: Opener = urllib.request.urlopen,
-) -> dict[str, Any]:
+) -> Any:  # noqa: ANN401 - whatever JSON GitHub answers
     """One call to GitHub's API with the write token, and its answer as parsed JSON."""
     # The address is the config's, which root owns, never the client's.
     req = urllib.request.Request(  # noqa: S310
@@ -390,6 +409,99 @@ def edit_pr(config: Config, name: str, number: str, stdin: IO[str] | IO[bytes], 
     return cast("str", api(config, "PATCH", f"/repos/{repo}/pulls/{number}", text, opener)["html_url"])
 
 
+def check_opted_in(config: Config, name: str, key: str) -> None:
+    """Refuse an action the repository's config has not turned on."""
+    if not config["repos"][name].get(key):
+        raise Refused(f"{key} is not turned on for {config['repos'][name]['repo']}")
+
+
+def check_issue(config: Config, repo: str, number: str, opener: Opener = urllib.request.urlopen) -> None:
+    """Refuse anything but the number of an issue or PR of this repository.
+
+    GitHub redirects a transferred issue to its new repository, so what it
+    answers has to say it is still this one.
+    """
+    if not (number.isascii() and number.isdecimal()):
+        raise Refused(f"{number!r} is not an issue or PR number")
+    found = api(config, "GET", f"/repos/{repo}/issues/{number}", opener=opener)
+    if found["repository_url"].casefold() != f"{config['api']}/repos/{repo}".casefold():
+        raise Refused(f"#{number} is not an issue or PR of {repo}")
+
+
+def count_write(config: Config, name: str, what: str) -> None:
+    """Take one of the hour's writes and log what it is for, or refuse.
+
+    Counted before GitHub is asked, so a write that fails counts too.
+    """
+    path = os.path.join(config["state_dir"], f"{name}.writes.json")
+    now = time.time()
+    try:
+        with open(path) as file:
+            earlier = json.load(file)
+    except FileNotFoundError:
+        earlier = []
+    recent = [when for when in earlier if now - when < WRITE_WINDOW]
+    if len(recent) >= MAX_WRITES:
+        raise Refused(f"{MAX_WRITES} comments, labels and moves in an hour is the limit; try again later")
+    with open(f"{path}.new", "w") as file:
+        json.dump([*recent, now], file)
+    os.replace(f"{path}.new", path)
+    # The unit's own stderr, the journal: serve() sends sys.stderr to the session.
+    print(f"{config['repos'][name]['repo']}: {what}", file=sys.__stderr__, flush=True)
+
+
+def comment(config: Config, name: str, number: str, stdin: IO[str] | IO[bytes], opener: Opener = urllib.request.urlopen) -> str:
+    """Comment on an issue or PR of the repository, and return the comment's address."""
+    check_opted_in(config, name, "comments")
+    repo = config["repos"][name]["repo"]
+    text = read_text(stdin)
+    if set(text) != {"body"} or not text["body"].strip():
+        raise Refused("a comment wants a body and nothing else")
+    check_text(config, "the comment", text["body"])
+    if HIDDEN_MARK in text["body"]:
+        raise Refused(f"the comment holds {HIDDEN_MARK!r}, which only the bot's own marks may")
+    check_issue(config, repo, number, opener)
+    count_write(config, name, f"#{number}: comment")
+    return cast("str", api(config, "POST", f"/repos/{repo}/issues/{number}/comments", text, opener)["html_url"])
+
+
+def find_label(config: Config, repo: str, wanted: str, opener: Opener = urllib.request.urlopen) -> str:
+    """The repository's own spelling of a label it has, or refuse.
+
+    Listed rather than asked for by name, which would put the session's text
+    in the address. Adding a name the repository lacks would create it.
+    """
+    page = 1
+    while True:
+        labels = api(config, "GET", f"/repos/{repo}/labels?per_page={LABELS_PER_PAGE}&page={page}", opener=opener)
+        for label in labels:
+            if label["name"].casefold() == wanted.casefold() and label["name"] not in (".", ".."):
+                return cast("str", label["name"])
+        if len(labels) < LABELS_PER_PAGE:
+            raise Refused(f"{repo} has no label {wanted!r}, and the gate creates none")
+        page += 1
+
+
+# The arguments are the action's, as the client names them.
+def label(  # noqa: PLR0913, PLR0917
+    config: Config, name: str, number: str, change: str, wanted: str, opener: Opener = urllib.request.urlopen,
+) -> str:
+    """Put one of the repository's labels on an issue or PR of it, or take it off."""
+    check_opted_in(config, name, "labels")
+    repo = config["repos"][name]["repo"]
+    if change not in ("add", "remove"):
+        raise Refused(f"{change!r} is neither add nor remove")
+    check_issue(config, repo, number, opener)
+    found = find_label(config, repo, wanted, opener)
+    count_write(config, name, f"#{number}: {change} label {found!r}")
+    labels = f"/repos/{repo}/issues/{number}/labels"
+    if change == "add":
+        api(config, "POST", labels, {"labels": [found]}, opener)
+        return f"added {found!r} to #{number}"
+    api(config, "DELETE", f"{labels}/{urllib.parse.quote(found, safe='')}", opener=opener)
+    return f"removed {found!r} from #{number}"
+
+
 def check(config: Config, name: str, opener: Opener = urllib.request.urlopen) -> str:
     """What GitHub says the repository is, and whether the token may push to it."""
     repo = config["repos"][name]["repo"]
@@ -399,44 +511,56 @@ def check(config: Config, name: str, opener: Opener = urllib.request.urlopen) ->
     )
 
 
-USAGE = "usage: workbench-gate push <name> <branch> [--force] | pr <name> <branch> | pr-edit <name> <number> | check <name> | serve <name>"
+USAGE = (
+    "usage: workbench-gate push <name> <branch> [--force] | pr <name> <branch> | pr-edit <name> <number>"
+    " | comment <name> <number> | label <name> <number> add|remove <label> | check <name> | serve <name>"
+)
+
+# How many words each action takes, itself and the repository's name included.
+SHAPES = {"push": (3, 4), "pr": (3,), "pr-edit": (3,), "comment": (3,), "label": (5,), "check": (2,)}
 
 
-# One branch per action and one line per failure, which reads better whole.
-def main(  # noqa: C901, PLR0911
+def act(config: Config, argv: list[str], stdin: IO[Any] | None, opener: Opener) -> str:
+    """Run the action of a well-shaped argv, and return what to tell the caller."""
+    action, name, *rest = argv
+    actions: dict[str, Callable[[], str]] = {
+        "push": lambda: push(config, name, rest[0], rest[1:] == ["--force"], stdin or sys.stdin.buffer, opener),
+        "pr": lambda: open_pr(config, name, rest[0], stdin or sys.stdin, opener),
+        "pr-edit": lambda: edit_pr(config, name, rest[0], stdin or sys.stdin, opener),
+        "comment": lambda: comment(config, name, rest[0], stdin or sys.stdin, opener),
+        "label": lambda: label(config, name, rest[0], rest[1], rest[2], opener),
+        "check": lambda: check(config, name, opener),
+    }
+    return actions[action]()
+
+
+# One line per failure, which reads better whole.
+def main(  # noqa: PLR0911
     argv: list[str], config_path: str = CONFIG, stdin: IO[Any] | None = None, opener: Opener = urllib.request.urlopen,
 ) -> int:
     """Run one action on a configured repository, under its lock, and return the exit status.
 
-    Stdin is bytes for a push, and text or bytes for a PR.
+    Stdin is bytes for a push, and text or bytes for a PR or a comment.
     """
-    shapes = {"push": (3, 4), "pr": (3,), "pr-edit": (3,), "check": (2,)}
     if (
         not argv
-        or argv[0] not in shapes
-        or len(argv) not in shapes[argv[0]]
-        or (len(argv) == ARGS_WITH_FORCE and argv[3] != "--force")
+        or argv[0] not in SHAPES
+        or len(argv) not in SHAPES[argv[0]]
+        or (argv[0] == "push" and len(argv) == ARGS_WITH_FORCE and argv[3] != "--force")
     ):
         print(USAGE, file=sys.stderr)
         return 2
     config = load_config(config_path)
-    action, name, *rest = argv
+    name = argv[1]
     if name not in config["repos"]:
         print(f"{name!r} is not a workbench repository; known: {', '.join(sorted(config['repos']))}", file=sys.stderr)
         return 2
     os.umask(0o077)
-    # One action per repository at a time: the mirror is shared.
+    # One action per repository at a time: the mirror and the count are shared.
     with open(os.path.join(config["state_dir"], f"{name}.lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
-            if action == "push":
-                print(push(config, name, rest[0], rest[1:] == ["--force"], stdin or sys.stdin.buffer, opener))
-            elif action == "pr":
-                print(open_pr(config, name, rest[0], stdin or sys.stdin, opener))
-            elif action == "pr-edit":
-                print(edit_pr(config, name, rest[0], stdin or sys.stdin, opener))
-            else:
-                print(check(config, name, opener))
+            print(act(config, argv, stdin, opener))
         except Refused as error:
             print(f"refused: {error}", file=sys.stderr)
             return 1
@@ -472,7 +596,8 @@ def read_request(conn: IO[bytes]) -> list[str]:
         request = None
     if not isinstance(request, list) or not request or not all(isinstance(argument, str) for argument in request):
         raise Refused(
-            'the request wants one line, a JSON list: ["push", "<branch>"], ["pr", "<branch>"], ["pr-edit", "<number>"] or ["check"]',
+            'the request wants one line, a JSON list: ["push", "<branch>"], ["pr", "<branch>"], ["pr-edit", "<number>"], '
+            '["comment", "<number>"], ["label", "<number>", "add" or "remove", "<label>"] or ["check"]',
         )
     return cast("list[str]", request)
 
