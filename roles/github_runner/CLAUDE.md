@@ -433,6 +433,11 @@ account is set up by `rootless_account`.
     `claude-job-rebase`, `claude-job-vouch`, which checks a part with its
     issue, and `claude-job-finish`, whose draft for an issue done in parts
     says `Part of #<issue>` and so closes nothing.
+  - **Refusals are mostly shapes, not programs.** A week of the cost
+    notes' refusals was in the thousands, four in five a compound command
+    and more than half starting `cd`, with allowed programs among them.
+    The rules in `CLAUDE.md.j2` say what to write instead; the allow list
+    was not widened for them.
   - **The action's "Claude Code is working…" comment** is updated only
     when its step ends by itself: a part that times out leaves it, and the
     later parts run with a `prompt` of their own, which does not touch it.

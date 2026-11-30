@@ -129,6 +129,9 @@ sequenceDiagram
     U->>U: empty the work folder, start again
 ```
 
+The lead's wait for checks ends by the time its part of the job must stop,
+however many still run.
+
 A job that has ended replaces its own "Claude Code is working…" comment, if
 one is left saying so, with the pull request's status and the run's link.
 

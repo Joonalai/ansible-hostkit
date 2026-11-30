@@ -70,7 +70,18 @@ The lead has rules of its own besides, in its system prompt.
   the work folder, `/tmp`, `~/.claude` and `/usr/local/bin`, and refused
   anywhere else. Every refusal costs a turn and a retry. Write values out
   instead of in variables, run a loop's commands one by one, and prefer
-  absolute paths and `git -C <dir>` to `cd`.
+  absolute paths and `git -C <dir>` to `cd`: most refusals are a `cd`
+  chained to other commands.
+- **Write paths out, with no `$` or substitution inside quotes.**
+  `docker run -v "$PWD":/work ...` is refused, since quoted text that is
+  filled in when run cannot be checked; the same with the path written out
+  is not. Where a documented command needs a variable, put it in a script
+  and run that with an allowed program, such as `python3` or `make`.
+- **Write files with the Write tool**, not with `cat >` or a heredoc, and
+  run a script from a file under `/tmp` rather than feeding `python3` a
+  heredoc.
+- **A refusal is no reason to ask the owner to run the command.** Try it
+  without the variables, the quotes and the chaining first.
 - **Scratch files go under `/tmp`**, never in the checkout.
 - **A related repository sits beside the checkout.** When the lead's prompt
   names related repositories, `claude-job-clone <name>` clones one to
