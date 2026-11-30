@@ -1,6 +1,7 @@
 import io
 import json
 import subprocess
+import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, cast, override
@@ -124,17 +125,61 @@ EARLY = [check("lint", "fail"), check("unit", "pending")]
 LATE = [check("lint", "fail"), check("unit")]
 
 
-def waited_for(github: GitHub, argv: list[str], monkeypatch: pytest.MonkeyPatch) -> tuple[int, float]:
+def waited_for(
+    github: GitHub, argv: list[str], monkeypatch: pytest.MonkeyPatch, env: Mapping[str, str] = ENV,
+) -> tuple[int, float]:
     clock = Clock()
     real = job_checks.wait
 
     def timed(
         number: str, repo: str, env: Mapping[str, str], run: job_checks.Run, *, fail_fast: bool = False,
+        limit: float = job_checks.LIMIT,
     ) -> list[job_checks.Check]:
-        return real(number, repo, env, run, clock, clock.sleep, fail_fast=fail_fast)
+        return real(number, repo, env, run, clock, clock.sleep, fail_fast=fail_fast, limit=limit)
 
     monkeypatch.setattr(job_checks, "wait", timed)
-    return job_checks.main(argv, ENV, run=github), clock.now
+    return job_checks.main(argv, env, run=github), clock.now
+
+
+def stopping_in(tmp_path: Path, seconds: float) -> dict[str, str]:
+    (tmp_path / job_checks.STOP).write_text(f"{time.time() + seconds}\n")
+    return {**ENV, "RUNNER_TEMP": str(tmp_path)}
+
+
+@pytest.mark.parametrize("argv", [["3"], ["3", "--rerun"]])
+def test_a_wait_ends_by_the_parts_stop_time_and_says_why(
+    argv: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    env = stopping_in(tmp_path, 120)
+
+    code, waited = waited_for(GitHub([check("unit", "pending")]), argv, monkeypatch, env)
+
+    assert code == 3
+    assert waited <= 120 + job_checks.POLL
+    out = capsys.readouterr().out
+    assert "Time is up: this part stops by" in out
+    assert "asked to be rerun" not in out
+
+
+def test_a_wait_past_the_stop_time_reads_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    code, waited = waited_for(GitHub([check()]), ["3"], monkeypatch, stopping_in(tmp_path, -5))
+
+    assert (code, waited) == (0, 0)
+    assert "Time is up" in capsys.readouterr().out
+
+
+def test_a_part_with_time_left_waits_as_ever(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    env = stopping_in(tmp_path, 3600)
+
+    code, waited = waited_for(GitHub([check("unit", "pending")]), ["3"], monkeypatch, env)
+
+    assert code == 3
+    assert waited >= job_checks.LIMIT
+    assert "Time is up" not in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("bucket", ["fail", "cancel"])

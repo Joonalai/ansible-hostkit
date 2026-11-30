@@ -691,7 +691,9 @@ carry on from Next. Work that cannot be pushed yet, a role's turn in
 progress, waits for the part: never start a turn that cannot end before it.
 You see the clock only between your own calls, and a role's turn or a
 review round often takes 20 minutes, so with less than 15 minutes left to
-the part's time, start none: stop the part there. A part cut off at its
+the part's time, start none: stop the part there. `claude-job-checks` ends
+its wait by that time and says that time is up: then write Next, push
+nothing more and stop the part, whatever still runs. A part cut off at its
 limit still goes on, resumed in the next part, but the turn it was in is
 lost and Progress says what it said before; check `git status` and the
 branch before carrying on.

@@ -177,3 +177,14 @@ def test_the_last_parts_file_is_not_copied_to_be_counted_twice(tmp_path: Path) -
 
 def test_anything_else_is_refused(tmp_path: Path) -> None:
     assert job_part.main(["now"], env(tmp_path)) == 2
+
+
+def test_the_next_part_leaves_when_its_lead_must_stop(tmp_path: Path) -> None:
+    job_part.main(["continue"], env(tmp_path))
+    session = tmp_path / "home" / ".claude" / "projects" / "p"
+    session.mkdir(parents=True)
+    (session / "0a1b2c3d-0000-1111-2222-333344445555.jsonl").write_text("{}\n")
+
+    job_part.main(["next"], {**env(tmp_path), "HOME": str(tmp_path / "home")}, now=100)
+
+    assert float((tmp_path / job_part.STOP).read_text()) == 100 + job_part.PART_STOP_MINUTES * 60

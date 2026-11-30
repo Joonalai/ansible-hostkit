@@ -2,7 +2,9 @@ import json
 from pathlib import Path
 from typing import Any
 
+import job_checks
 import job_level
+import job_part
 import pytest
 
 
@@ -174,3 +176,14 @@ def test_the_bots_name_is_the_units(monkeypatch: pytest.MonkeyPatch) -> None:
     finally:
         monkeypatch.delenv("CLAUDE_BOT")
         importlib.reload(job_level)
+
+
+def test_the_first_parts_stop_time_is_left_for_the_checks(tmp_path: Path) -> None:
+    event, output = tmp_path / "event.json", tmp_path / "output"
+    event.write_text(json.dumps(on(["claude"])))
+    env = {"GITHUB_EVENT_PATH": str(event), "GITHUB_OUTPUT": str(output), "RUNNER_TEMP": str(tmp_path)}
+
+    job_level.main(env, now=0)
+
+    assert float((tmp_path / job_level.STOP).read_text()) == 30 * 60
+    assert job_level.STOP == job_part.STOP == job_checks.STOP

@@ -64,6 +64,8 @@ UI_MINUTES = 20
 # which starts a minute or two before this step.
 PART_MINUTES = 52
 PART_STOP_MINUTES = 45
+# Where the part's stop time is left, in $RUNNER_TEMP, for claude-job-checks.
+STOP = "claude-part-stop"
 ASKING = re.compile(rf"@{re.escape(BOT)}\s+(quick|review|full):", re.IGNORECASE)
 NAME = re.compile(r"[A-Za-z0-9._-]+")
 
@@ -124,11 +126,21 @@ def parts(minutes: int, now: float) -> dict[str, str]:
     }
 
 
+def record_stop(temp: str, part_stop: float) -> None:
+    """Leave when the part's lead must stop, for what waits on its behalf."""
+    with open(os.path.join(temp, STOP), "w") as file:
+        file.write(f"{part_stop}\n")
+
+
 def main(env: Mapping[str, str] = os.environ, now: float | None = None) -> int:
     """Write the level and the first part's time to the step's outputs."""
     with open(env["GITHUB_EVENT_PATH"]) as file:
         outputs = levels(json.load(file), related(env))
-    outputs.update(parts(int(outputs["minutes"]), time.time() if now is None else now))
+    now = time.time() if now is None else now
+    minutes = int(outputs["minutes"])
+    outputs.update(parts(minutes, now))
+    if temp := env.get("RUNNER_TEMP", ""):
+        record_stop(temp, min(now + PART_STOP_MINUTES * 60, now + (minutes - 10) * 60))
     with open(env["GITHUB_OUTPUT"], "a") as file:
         file.writelines(f"{key}={value}\n" for key, value in outputs.items())
     return 0

@@ -517,7 +517,12 @@ account is set up by `rootless_account`.
     others still running, so the lead fixes while they run and reads again
     with `--now`, which does not wait, before it pushes; a push then
     carries every fix known. `--rerun` and `--ready` still wait for all,
-    and `--rerun` asks nothing, exit 3, while any check still runs.
+    and `--rerun` asks nothing, exit 3, while any check still runs. Its
+    wait ends by the part's stop time, `claude-part-stop` in
+    `$RUNNER_TEMP`, which `claude-job-level` and `claude-job-part` write:
+    checks that run one after another kept a lead waiting past that time
+    and into the part's limit. `--ready`, a step's after Claude, does not
+    read it.
     A run cancelled by `cancel-in-progress` after a push is of the old
     head, which the head's checks do not list. And
     as a hook it refuses `gh pr ready` until they are green, while the PR
