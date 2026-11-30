@@ -17,7 +17,10 @@ once; never before SETTLE, in which a push's checks appear, and up to nine
 minutes so that one call fits Claude Code's longest Bash timeout. It prints
 each failed check with the end of its log, whether the same check fails on
 the base too, and which still run. With `--rerun`, as for `--ready`, it
-waits for them all. A job's own run is left out, since on a review event GitHub lists it
+waits for them all. In a job, the wait also ends by the part's stop
+time, which claude-job-level and claude-job-part leave in $RUNNER_TEMP,
+and says that time is up: a lead that waited past it was cut off at the
+part's limit, once with its PR still to finish. A job's own run is left out, since on a review event GitHub lists it
 among the PR's checks and it could only ever be running.
 
 It exits 0 when nothing failed, or there are no checks; 1 when one failed,
@@ -132,6 +135,8 @@ POLL = 15
 # appeared and passed says nothing of those still to come.
 SETTLE = 30
 LIMIT = 540
+# Where claude-job-level and claude-job-part leave the part's stop time.
+STOP = "claude-part-stop"
 TAIL = 40
 READY = re.compile(r"(?:^|[;&|(\n])\s*gh\s+pr\s+ready\b([^;&|)\n]*)")
 PULL = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)")
@@ -282,14 +287,15 @@ def wait(  # noqa: PLR0913, PLR0917
     sleep: Callable[[float], object] = time.sleep,
     *,
     fail_fast: bool = False,
+    limit: float = LIMIT,
 ) -> list[Check]:
     """The checks once they have finished, or, with fail_fast, once one has
     failed, or as they are at the limit: after a rerun asked for at the head
-    is made, SETTLE more, LIMIT in all.
+    is made, SETTLE more, LIMIT in all, or the shorter limit given.
     """
     start = clock()
     while (pending := rerun_pending(number, repo, env, run)) is not None:
-        if clock() - start >= LIMIT:
+        if clock() - start >= limit:
             print(f"The rerun asked for at {pending[:7]} was not made, so the checks are read as they are.\n")
             break
         sleep(POLL)
@@ -298,7 +304,7 @@ def wait(  # noqa: PLR0913, PLR0917
         checks = read(number, repo, env, run)
         settled = clock() - settled_from >= SETTLE
         over = not running(checks) or (fail_fast and failed(checks))
-        if clock() - start >= LIMIT or (settled and over):
+        if clock() - start >= limit or (settled and over):
             return checks
         sleep(POLL)
 
@@ -783,20 +789,46 @@ def ready(
     return 0
 
 
-def checked(argv: list[str], env: Mapping[str, str], run: Run = sh) -> int:
+def part_stop(env: Mapping[str, str]) -> float | None:
+    """When the lead's part must stop, as seconds since the epoch, or None
+    outside a job's part.
+    """
+    try:
+        with open(os.path.join(env["RUNNER_TEMP"], STOP)) as file:
+            return float(file.read())
+    except (KeyError, OSError, ValueError):
+        return None
+
+
+def time_up(stop: float) -> str:
+    """What the lead is told when the wait ended for the part's stop time."""
+    said = time.strftime("%H:%M", time.gmtime(stop))
+    return (
+        f"Time is up: this part stops by {said} UTC. Do not wait or run this again. Set Progress to working with "
+        "the exact next step, push nothing more, then ask for another part with claude-job-part continue if the "
+        "job has time for one, or end."
+    )
+
+
+def checked(argv: list[str], env: Mapping[str, str], run: Run = sh, now: Callable[[], float] = time.time) -> int:
     """Wait for the named PR's checks, or with --now only read them, print
     the result, and ask for a rerun of what failed when the lead added
     --rerun and all have finished: a head is asked about once, and a run
     still going cannot be rerun.
     """
-    rerunning, now = "--rerun" in argv, "--now" in argv
+    rerunning, now_only = "--rerun" in argv, "--now" in argv
     number, repo = named(" ".join(word for word in argv if word not in ("--rerun", "--now")), env)
-    if number is None or not repo or (rerunning and now):
+    if number is None or not repo or (rerunning and now_only):
         print("usage: claude-job-checks <number> [-R owner/name] [--rerun | --now]", file=sys.stderr)
         return 2
+    stop = None if now_only else part_stop(env)
+    left = LIMIT if stop is None else min(LIMIT, max(stop - now(), 0))
     try:
-        checks = read(number, repo, env, run) if now else wait(number, repo, env, run, fail_fast=not rerunning)
+        checks = read(number, repo, env, run) if now_only else wait(number, repo, env, run, fail_fast=not rerunning, limit=left)
         code = result(number, repo, checks, run)
+        if stop is not None and left < LIMIT and (running(checks) or left <= 0):
+            print(time_up(stop))
+            return code
         if rerunning and running(checks):
             print("Nothing is asked to be rerun while checks still run: run this again.")
             return 3

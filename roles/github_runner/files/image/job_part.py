@@ -22,7 +22,8 @@ lead's session to resume: the action sets none for a part it cut off, so it
 is the newest session transcript in ~/.claude/projects. When another part
 follows, it moves this one's execution file, which the next would
 overwrite, aside for claude-job-report, and records when the next part's
-limit falls, as `claude-part-ends`. The workflow mints the token and
+limit falls, as `claude-part-ends`, and when its lead must stop, as
+`claude-part-stop`. The workflow mints the token and
 resumes the session.
 
 It reads STARTED and MINUTES (claude-job-level's started and minutes),
@@ -40,6 +41,8 @@ from collections.abc import Mapping
 
 MARKER = "claude-continue"
 ENDS = "claude-part-ends"
+# Where the part's stop time is left, as claude-job-level does for the first.
+STOP = "claude-part-stop"
 EXECUTION = "claude-execution-output.json"
 PART_MINUTES = 52
 PART_STOP_MINUTES = 45
@@ -115,6 +118,8 @@ def plan(env: Mapping[str, str], now: float) -> dict[str, str]:
     part_minutes = min(PART_MINUTES, int((job_end - now) // 60))
     with open(os.path.join(temp, ENDS), "w") as file:
         file.write(f"{now + part_minutes * 60}\n")
+    with open(os.path.join(temp, STOP), "w") as file:
+        file.write(f"{part_stop}\n")
     if part_stop >= job_stop:
         stop = f"Stop by {clock(job_stop)} UTC."
     else:
