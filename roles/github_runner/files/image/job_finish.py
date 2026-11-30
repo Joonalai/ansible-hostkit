@@ -110,6 +110,12 @@ because someone on the allow-list asked for more, Progress says working
 and nothing is commented: that comment's job waits already, and a continue
 would take its place in the concurrency group.
 
+The action's own comment on the thread, "Claude Code is working…" with a
+link to this run, is only updated when its step ends by itself, and the
+later parts of a job do not touch it, so one that still says working is
+replaced with how the job ended and the PR's Status. Another run's comment
+is left.
+
 `go-on <number> <why> [--unrun]` is the queue's, for a draft left with work that no
 job is on: the same rule, so there is one of it. It comments the continue
 and prints `continued`, or, for work that stopped moving or used its
@@ -292,6 +298,9 @@ WORKING = re.compile(r"(Status: )working\b[^\n<]*")
 DONE = re.compile(r"(Status: )done\b[^\n<]*")
 # How much of the ready gate's reason the status line carries.
 REASON_CHARS = 200
+# What the action's tracking comment says until its step ends by itself.
+STILL_WORKING = re.compile(r"Claude Code is working[…\.]{1,3}")
+STATUS_LINE = re.compile(r"Status: ([^\n<]*)")
 # claude-job-checks --ready's exit when someone has asked for more.
 ASKED_MORE = 3
 # A Progress that says work is left, which an end of the workflow's rewrites.
@@ -1015,6 +1024,54 @@ def tidy(run: Run, env: Env, number: str) -> int:
     return hidden
 
 
+def how_ended(run: Run, env: Env, pr: str) -> str:
+    """What replaces a tracking comment: the PR's Status, when there is a PR
+    to read it from, and the run's link.
+    """
+    status = ""
+    if pr:
+        found = STATUS_LINE.search(json.loads(run("gh", "pr", "view", pr, "--json", "body") or "{}").get("body") or "")
+        status = found[1].strip().replace("<!--", "") if found else ""
+    said = f"The PR's status: {status}" if status else f"The job's outcome: {env['OUTCOME']}"
+    return f"**The job ended.** {said}\n\n[View job run]({env['RUN_URL']})"
+
+
+def stale_tracking(run: Run, env: Env, kind: str, number: str) -> list[int]:
+    """The ids of this run's tracking comments that still say working, among
+    a thread's comments (`issues`) or a PR's review comments (`pulls`).
+    """
+    lines = run(
+        "gh", "api", f"repos/{env['GITHUB_REPOSITORY']}/{kind}/{number}/comments?per_page=100", "--paginate",
+        "--jq", ".[] | {id, user: (.user.id | tostring), body} | tojson",
+    )
+    link = f"({env['RUN_URL']})"
+    found = (json.loads(line) for line in lines.splitlines() if line)
+    return [
+        int(each["id"]) for each in found
+        if each["user"] == env["CLAUDE_APP_BOT_ID"] and link in each["body"] and STILL_WORKING.search(each["body"])
+    ]
+
+
+def close_tracking(run: Run, env: Env, numbers: list[str], pr: str) -> None:
+    """Replace this run's tracking comments that still say working. Best
+    effort: one left saying so costs only the owner a look.
+    """
+    if not env.get("CLAUDE_APP_BOT_ID", "") or not env.get("RUN_URL", ""):
+        return
+    for number in numbers:
+        for kind in ("issues", "pulls"):
+            try:
+                for comment_id in stale_tracking(run, env, kind, number):
+                    run(
+                        "gh", "api", "--method", "PATCH",
+                        f"repos/{env['GITHUB_REPOSITORY']}/{kind}/comments/{comment_id}",
+                        "-f", f"body={how_ended(run, env, pr)}",
+                    )
+            except (KeyError, TypeError, ValueError, subprocess.CalledProcessError) as error:
+                # An issue's number has no review comments to list.
+                print(f"Left the tracking comments of {kind}/{number}: {getattr(error, 'stderr', '') or error}")
+
+
 def main(env: Env = os.environ, run: Run = sh) -> int:
     """Save the work in the checkout and the related repositories, and tidy the threads."""
     failed, pr = False, ""
@@ -1034,7 +1091,9 @@ def main(env: Env = os.environ, run: Run = sh) -> int:
     if saved and env["OUTCOME"] != "success":
         note = "Its work in the related repositories: " + ", ".join(saved)
         run("gh", "pr" if pr else "issue", "comment", pr or env["NUMBER"], "--body", note)
-    for number in dict.fromkeys([env["NUMBER"], *([pr.rstrip("/").rsplit("/", 1)[-1]] if pr else [])]):
+    numbers = list(dict.fromkeys([env["NUMBER"], *([pr.rstrip("/").rsplit("/", 1)[-1]] if pr else [])]))
+    close_tracking(run, env, numbers, pr)
+    for number in numbers:
         if hidden := tidy(run, env, number):
             print(f"Hid {hidden} outdated comment(s) on #{number}.")
     return 1 if failed else 0

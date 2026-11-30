@@ -35,8 +35,10 @@ class Gh(list[tuple[str, ...]]):
         head: str = "a1",
         checks: Iterable[dict[str, str]] | None = (),
         created: str = "2026-01-01T00:00:00Z",
+        tracking: Iterable[tuple[int, str, str]] = (),
     ) -> None:
         super().__init__()
+        self.tracking = list(tracking)
         self.created = created
         self.head, self.checks = head, None if checks is None else list(checks)
         self.firsts, self.refusal, self.earlier = list(firsts), refusal, earlier
@@ -64,6 +66,9 @@ class Gh(list[tuple[str, ...]]):
             if self.graph is None:
                 raise subprocess.CalledProcessError(1, argv, stderr="HTTP 502")
             return "\n".join(json.dumps(node) for node in self.graph)
+        if argv[1] == "api" and argv[-1].startswith(".[] | {id,"):
+            found = self.tracking if "/issues/3/" in argv[2] else []
+            return "\n".join(json.dumps({"id": i, "user": user, "body": body}) for i, user, body in found)
         if argv[1] == "api" and argv[2].endswith("/comments"):
             return "\n".join(self.comments)
         if argv[1] == "api" and argv[2].endswith("/jobs"):
@@ -1550,3 +1555,25 @@ def test_a_refusal_because_someone_asked_starts_no_job_over_theirs(checkout: Pat
 
 def test_finish_and_checks_agree_on_the_exit_for_asked_more() -> None:
     assert job_finish.ASKED_MORE == job_checks.ASKED_EXIT
+
+
+def working_on(url: str) -> str:
+    return f"Claude Code is working… <img>\n\nI'll analyze this and get back to you.\n\n[View job run]({url})"
+
+
+def test_this_runs_tracking_comment_says_how_the_job_ended(checkout: Path) -> None:
+    given = going_on()
+    other = "https://github.com/o/r/actions/runs/8"
+    gh = Gh(checkout, pr=PR_URL, body="Level: claude · Status: done\n", draft=False, tracking=[
+        (1, BOT, working_on(given["RUN_URL"])),
+        (2, BOT, working_on(other)),
+        (3, BOT, f"**Claude finished** [View job run]({given['RUN_URL']})"),
+        (4, ALLOWED, working_on(given["RUN_URL"])),
+        (5, BOT, working_on(given["RUN_URL"] + "1")),
+    ])
+
+    job_finish.main(given, run=gh)
+
+    (edit,) = [call for call in gh if "PATCH" in call]
+    assert edit[4] == "repos/o/r/issues/comments/1"
+    assert edit[-1] == f"body=**The job ended.** The PR's status: done\n\n[View job run]({given['RUN_URL']})"

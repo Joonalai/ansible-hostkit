@@ -468,6 +468,7 @@ class Lost(Gh):
         self.issue = {"number": 9, "title": "Fix it", "labels": list(labels)}
         self.runs = [(31, status, title)] if runs is None else list(runs)
         self.bodies = list(bodies)
+        self.run_made: float = 90
 
     @override
     def __call__(self, *argv: str) -> str:  # noqa: PLR0911  (a fake that answers each call)
@@ -475,7 +476,7 @@ class Lost(Gh):
         if argv[0] != "gh" or "-f" in argv or "DELETE" in argv:
             return super().__call__(*argv)
         self.append(argv)
-        if path.endswith("/issues?state=open&per_page=100"):
+        if path.endswith("/issues?state=open&per_page=100") or ("since=" in path and self.recent):
             return json.dumps(self.issue)
         if path.endswith("/comments?per_page=100"):
             return "\n".join(json.dumps([user, body, ago(made)]) for user, body, made in self.notes)
@@ -486,7 +487,9 @@ class Lost(Gh):
         if path.endswith("/actions/runs/9000"):
             return "5"
         if "/actions/workflows/5/runs" in path:
-            return "\n".join(json.dumps({"id": i, "status": s, "title": t}) for i, s, t in self.runs)
+            return "\n".join(
+                json.dumps({"id": i, "status": s, "title": t, "created": ago(self.run_made)}) for i, s, t in self.runs
+            )
         if "/jobs?" in path:
             return "\n".join(json.dumps(each) for each in self.jobs)
         if "/pulls?state=all" in path:
@@ -550,6 +553,7 @@ def test_next_requeues_when_the_first_job_never_had_a_runner(next_env: dict[str,
         Lost(runs=[(32, "in_progress", "Fix it"), (31, "completed", "Fix it")]),
         Lost(notes=[(BOT, "Which way?", 60)]),
         Lost(notes=[(ME, "@claude continue", 60)]),
+        Lost(notes=[(BOT, "A report.\n<!-- claude:auto-flaky -->", 60)]),
         Lost(bodies=["Closes #9"]),
         Lost(labels=["claude:full", "claude:queued"]),
         Lost(labels=["claude:full", "claude:waiting"]),
@@ -557,7 +561,8 @@ def test_next_requeues_when_the_first_job_never_had_a_runner(next_env: dict[str,
     ],
     ids=[
         "queued", "in-progress", "ran-and-failed", "runner-lost", "succeeded", "claude-skipped", "no-run",
-        "another-title", "newer-run", "bot-spoke", "owner-spoke", "had-a-pr", "queued-already", "waiting", "plan",
+        "another-title", "newer-run", "bot-spoke", "owner-spoke",
+        "a-mark-that-starts-nothing", "had-a-pr", "queued-already", "waiting", "plan",
     ],
 )
 def test_next_leaves_an_issue_whose_start_is_not_lost(next_env: dict[str, str], gh: Lost) -> None:
@@ -649,3 +654,74 @@ def test_a_draft_just_continued_is_seen_past_the_cost_comment(env: dict[str, str
 
 def test_the_requeue_comment_says_how_to_stop_it(next_env: dict[str, str]) -> None:
     assert "remove its working label and `claude:queued`" in requeued(next_env, Lost())
+
+
+FLAKY = "@claude fix this flaky test\n\n<!-- claude:auto-flaky -->"
+
+
+def test_a_start_that_went_past_the_queue_is_posted_again_not_queued(next_env: dict[str, str]) -> None:
+    gh = Lost(notes=[(BOT, FLAKY, 60)])
+
+    said = requeued(next_env, gh)
+
+    assert said == f"{FLAKY}\n<!-- claude:auto-requeue since={ago(60)} run=31 -->"
+    assert gh.labelled() == []
+
+
+def test_a_start_posted_again_carries_one_mark(next_env: dict[str, str]) -> None:
+    gh = Lost(notes=[(BOT, f"{FLAKY}\n<!-- claude:auto-requeue since={ago(200)} run=11 -->", 60)])
+
+    assert requeued(next_env, gh) == f"{FLAKY}\n<!-- claude:auto-requeue since={ago(200)} run=31 -->"
+
+
+def test_unrun_starts_before_a_job_that_ran_do_not_count(next_env: dict[str, str]) -> None:
+    gh = Lost(notes=[(BOT, mark(11), 300), (BOT, mark(21), 250), (BOT, "No cause found.", 200), (BOT, FLAKY, 60)])
+
+    assert "auto-flaky" in requeued(next_env, gh)
+
+
+def holding(next_env: dict[str, str], gh: Lost) -> int:
+    gh.recent = [(9, ["claude:full"])]
+    return job_queue.starting(gh, next_env, [], NOW)
+
+
+@pytest.mark.parametrize(
+    ("runs", "held"),
+    [
+        ([(31, "completed", "Fix it")], 0),
+        ([(31, "queued", "Fix it")], 1),
+        ([(31, "in_progress", "Fix it")], 1),
+        ([(9000, "in_progress", "Fix it")], 0),
+        ([], 1),
+    ],
+    ids=["finished", "queued", "in progress", "the run asking", "none listed"],
+)
+def test_an_issue_holds_a_place_only_while_a_run_of_it_may_work(
+    next_env: dict[str, str], runs: list[tuple[int, str, str]], held: int,
+) -> None:
+    gh = Lost(runs=runs, notes=[(BOT, FLAKY, 20), (BOT, "No cause found.", 5)])
+
+    assert holding(next_env, gh) == held
+
+
+def test_a_label_start_not_yet_listed_holds(next_env: dict[str, str]) -> None:
+    gh = Lost(events=[("claude:full", 1)])
+
+    assert holding(next_env, gh) == 1
+
+
+def test_an_issue_holds_as_before_when_the_runs_cannot_be_read(env: dict[str, str]) -> None:
+    gh = Lost()
+
+    assert holding(env, gh) == 1
+
+
+def test_next_after_a_finished_flaky_job_starts_a_queued_issue(next_env: dict[str, str]) -> None:
+    gh = Lost(runs=[(9000, "in_progress", "Fix it")], notes=[(BOT, FLAKY, 20), (BOT, "No cause found.", 5)])
+    gh.recent = [(9, ["claude:full"])]
+    gh.queued = [(8, ["claude:full", "claude:queued"], 20)]
+    next_env["CLAUDE_WORK_RUNNERS"] = "1"
+
+    job_queue.main(["", "next"], next_env, run=gh, now=NOW)
+
+    assert 8 in gh.posted()

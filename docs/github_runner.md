@@ -70,7 +70,9 @@ flowchart LR
   ends or the schedule runs. After three such starts in a row the bot
   comments with the runs' links and leaves the issue to you. A draft's
   continue that never ran counts as one of its rounds, but not as a job
-  that moved nothing. A run you cancel while it waits for a runner looks
+  that moved nothing. A start that never went through the queue, such as a
+  comment of the bot's for a flaky test, is posted again instead. A run you
+  cancel while it waits for a runner looks
   the same to GitHub, so it is queued again too: to stop it, remove the
   issue's working label and `<bot>:queued`. This needs the work runners' cap, the App's
   `Actions: read`, and the caller workflow's own run names: with a
@@ -126,6 +128,9 @@ sequenceDiagram
     C-->>U: the container exits and is removed
     U->>U: empty the work folder, start again
 ```
+
+A job that has ended replaces its own "Claude Code is working…" comment, if
+one is left saying so, with the pull request's status and the run's link.
 
 ## What the lead decides
 

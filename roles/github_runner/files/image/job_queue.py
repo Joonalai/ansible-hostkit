@@ -112,6 +112,10 @@ WORK_JOB = "claude"
 FIRST_JOB = "work"
 # How long before a comment or a label its run may be said to have started.
 RUN_SLACK = 60
+# How long a start may take to be listed as a run, and how far back the runs
+# of a start still waiting for a runner may be.
+LISTED_SECONDS = 120
+RUNS_HOURS = 48
 # claude-job-finish's, which decides each continue.
 ROUNDS = 12
 # A waiting draft's longest: a usage limit resets within a week.
@@ -290,30 +294,50 @@ def resumable(run: Run, env: Env, pr: Pull, now: float) -> bool:
     return continued(env, comments, now) or rounds(env, comments) < ROUNDS
 
 
-def given_up(run: Run, env: Env, number: int) -> bool:
-    """Whether the bot's last word on the issue is that it could not be started."""
-    comments = notes(run, env, number)
-    return bool(comments) and comments[-1][0] == env["CLAUDE_APP_BOT_ID"] and UNSTARTED in comments[-1][1]
+def on_its_way(run: Run, env: Env, issue: tuple[int, str], runs: list[dict[str, object]], now: float) -> bool:
+    """Whether a run of the issue is queued or in progress, this one left
+    out, or its start is too new to be listed. An issue none of whose runs
+    are listed under its title cannot be read, and holds.
+    """
+    number, title = issue
+    mine = [each for each in runs if each["title"] == title]
+    if not mine:
+        return True
+    own = int(env["GITHUB_RUN_ID"])
+    if any(each["status"] != "completed" and each["id"] != own for each in mine):
+        return True
+    started = start_of(run, env, number, notes(run, env, number))
+    if not started or now - stamp(started) >= LISTED_SECONDS:
+        return False
+    return not any(stamp(str(each["created"])) >= stamp(started) - RUN_SLACK for each in mine)
 
 
 def starting(run: Run, env: Env, prs: list[Pull], now: float, but: int = 0) -> int:
-    """The issues a job has started on in the last STARTING_MINUTES and
-    that have no PR of the bot's yet, but the one named.
+    """The issues touched in the last STARTING_MINUTES that a job is still to
+    open a PR for, but the one named: those with a run queued or in
+    progress. When the runs cannot be read, every one of them.
     """
     since = dt.datetime.fromtimestamp(now - STARTING_MINUTES * 60, dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     lines = run(
         "gh", "api", f"repos/{env['GITHUB_REPOSITORY']}/issues?state=open&since={since}&per_page=100",
-        "--paginate", "--jq", ".[] | select(.pull_request | not) | {number, labels: [.labels[].name]} | tojson",
+        "--paginate", "--jq", ".[] | select(.pull_request | not) | {number, title, labels: [.labels[].name]} | tojson",
     )
     claimed = {pr.issue for pr in prs} | {but}
-    count = 0
+    found = []
     for line in lines.splitlines():
         if line:
             issue = json.loads(line)
             names = set(issue["labels"])
             if names & WORKING and QUEUED not in names and int(issue["number"]) not in claimed:
-                count += not given_up(run, env, int(issue["number"]))
-    return count
+                found.append((int(issue["number"]), str(issue.get("title") or "")))
+    if not found:
+        return 0
+    try:
+        runs = runs_since(run, env, now - RUNS_HOURS * 60 * 60)
+        return sum(on_its_way(run, env, issue, runs, now) for issue in found)
+    except (KeyError, ValueError, subprocess.CalledProcessError) as error:
+        print(f"::warning::Could not tell which starts have finished: {error}")
+        return len(found)
 
 
 def priorities(env: Env) -> list[str]:
@@ -335,6 +359,11 @@ def notes(run: Run, env: Env, number: int) -> list[tuple[str, str, str]]:
     return found
 
 
+def starts(body: str) -> bool:
+    """Whether a comment of the bot's starts a job, as the workflow reads it."""
+    return body.startswith(f"@{BOT}") and f"<!-- {BOT}:auto-" in body
+
+
 def requeues(env: Env, comments: list[tuple[str, str, str]]) -> list[tuple[str, int]]:
     """The bot's requeues since someone on the allow-list last commented,
     each the time the issue was first queued and the run that never ran.
@@ -347,6 +376,9 @@ def requeues(env: Env, comments: list[tuple[str, str, str]]) -> list[tuple[str, 
             found = []
         elif user == env["CLAUDE_APP_BOT_ID"] and mark:
             found.append((mark[1], int(mark[2])))
+        elif user == env["CLAUDE_APP_BOT_ID"] and not starts(body):
+            # A job's own word: one ran, so what never did is not in a row.
+            found = []
     return found
 
 
@@ -418,30 +450,35 @@ def work_jobs(run: Run, env: Env, run_id: int) -> list[dict[str, object]]:
     return [ran[FIRST_JOB]] if FIRST_JOB in ran and never_ran(ran[FIRST_JOB]) else []
 
 
+def runs_since(run: Run, env: Env, since: float) -> list[dict[str, object]]:
+    """The runs of this workflow made from since on that a start could be."""
+    repo = env["GITHUB_REPOSITORY"]
+    workflow = run("gh", "api", f"repos/{repo}/actions/runs/{env['GITHUB_RUN_ID']}", "--jq", ".workflow_id")
+    after = dt.datetime.fromtimestamp(since, dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    lines = run(
+        "gh", "api", f"repos/{repo}/actions/workflows/{int(workflow)}/runs?per_page=100&created=%3E%3D{after}",
+        "--paginate", "--jq", '.workflow_runs[] | select(.event != "push" and .event != "schedule") '
+        "| {id, status, title: .display_title, created: .created_at} | tojson",
+    )
+    return [json.loads(line) for line in lines.splitlines() if line]
+
+
 def unrun(run: Run, env: Env, title: str, since: float) -> int | None:
     """The run that was to work on what has this title, from since on, but
     never had a runner; None when there is none, or when any run of it
     since then ran or still may.
     """
-    repo = env["GITHUB_REPOSITORY"]
-    workflow = run("gh", "api", f"repos/{repo}/actions/runs/{env['GITHUB_RUN_ID']}", "--jq", ".workflow_id")
-    after = dt.datetime.fromtimestamp(since - RUN_SLACK, dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    lines = run(
-        "gh", "api", f"repos/{repo}/actions/workflows/{workflow}/runs?per_page=100&created=%3E%3D{after}", "--paginate",
-        "--jq", '.workflow_runs[] | select(.event != "push" and .event != "schedule") '
-        "| {id, status, title: .display_title} | tojson",
-    )
     found = None
-    for each in (json.loads(line) for line in lines.splitlines() if line):
+    for each in runs_since(run, env, since - RUN_SLACK):
         if each["title"] != title:
             continue
         if each["status"] != "completed":
             return None
-        jobs = work_jobs(run, env, each["id"])
+        jobs = work_jobs(run, env, int(str(each["id"])))
         if not all(never_ran(job) for job in jobs):
             return None
         if jobs and found is None:
-            found = int(each["id"])
+            found = int(str(each["id"]))
     return found
 
 
@@ -456,21 +493,23 @@ def has_pr(run: Run, env: Env, number: int) -> bool:
 
 
 def start_of(run: Run, env: Env, number: int, comments: list[tuple[str, str, str]]) -> str:
-    """When the start that is still the issue's last word was made: the
-    queue's own comment, or a working label put on after every comment;
-    '' when anything else was said since.
+    """When the start that is still the issue's last word was made: a
+    comment of the bot's that starts a job, the queue's among them, or a
+    working label put on after every comment; '' when anything else was
+    said since.
     """
     labelled = labelled_at(run, env, number, WORKING)
     if not labelled:
         return ""
     if comments and stamp(comments[-1][2]) >= stamp(labelled):
         user, body, made = comments[-1]
-        return made if user == env["CLAUDE_APP_BOT_ID"] and FROM_QUEUE in body else ""
+        return made if user == env["CLAUDE_APP_BOT_ID"] and starts(body) else ""
     return labelled
 
 
 def requeue(run: Run, env: Env, number: int, title: str) -> None:
-    """Put an issue whose start never ran back in the queue, or, at the
+    """Put an issue whose start never ran back in the queue, or post its
+    start comment again when it was no queue's, or, at the
     UNRUN_STARTS-th such start, say so and leave it.
     """
     comments = notes(run, env, number)
@@ -491,12 +530,20 @@ def requeue(run: Run, env: Env, number: int, title: str) -> None:
         ))
         print(f"#{number}: its start never ran {len(runs)} times, left to the owner")
         return
-    queued = labelled_at(run, env, number, {QUEUED}) if comments and comments[-1][2] == started else ""
+    said = comments[-1][1] if comments and comments[-1][2] == started else ""
+    queued = labelled_at(run, env, number, {QUEUED}) if FROM_QUEUE in said else ""
     since = earlier[-1][0] if earlier else queued or started
+    mark = f"<!-- {BOT}:auto-requeue since={since} run={run_id} -->"
+    if said and FROM_QUEUE not in said:
+        # A start that went past the queue, as a flaky test's does, goes
+        # past it again.
+        comment(run, env, number, f"{REQUEUED.sub('', said).rstrip()}\n{mark}")
+        print(f"#{number}: its start never ran, started again")
+        return
     # The label first: the comment alone would end the search for this start.
     run("gh", "api", f"repos/{env['GITHUB_REPOSITORY']}/issues/{number}/labels", "-f", f"labels[]={QUEUED}")
     comment(run, env, number, (
-        f"<!-- {BOT}:auto-requeue since={since} run={run_id} -->\nThe run that was to start this failed before it "
+        f"{mark}\nThe run that was to start this failed before it "
         f"had a runner, so it is back in the queue. To stop it, remove its working label and `{QUEUED}`."
     ))
     print(f"#{number}: its start never ran, queued again")

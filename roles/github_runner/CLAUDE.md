@@ -433,6 +433,13 @@ account is set up by `rootless_account`.
     `claude-job-rebase`, `claude-job-vouch`, which checks a part with its
     issue, and `claude-job-finish`, whose draft for an issue done in parts
     says `Part of #<issue>` and so closes nothing.
+  - **The action's "Claude Code is working…" comment** is updated only
+    when its step ends by itself: a part that times out leaves it, and the
+    later parts run with a `prompt` of their own, which does not touch it.
+    `claude-job-finish` replaces the one that links this run and still says
+    so, on the thread or among a PR's review comments, with the PR's Status
+    and the run. The callers trigger on `created` alone, so the edit starts
+    nothing.
   - **`claude-job-queue`** (`job_queue.py`) caps the bot's drafts the bot
     can still finish at the repository's work runners, `CLAUDE_WORK_RUNNERS`, which
     the unit sets from the entry's `runners`, beside
@@ -459,7 +466,12 @@ account is set up by `rootless_account`.
     went on, with an `auto-queue` comment that starts the issue at its
     labels' level. What was started in the last half hour and has no
     `working` draft yet counts as in work, or a second `next` before the
-    lead opens its draft would start more than the cap. The cap stays
+    lead opens its draft would start more than the cap; only while a run of
+    it is queued or in progress, the asking run left out, since a job that
+    ends with no PR has just written on its issue and held the one place
+    until the next sweep, hours on. A start too new to be listed holds, and
+    so does an issue with no run under its title or runs that cannot be
+    read. The cap stays
     soft: two issues labelled in the same second may both pass. The
     labels `<bot>:queued` and `<bot>:waiting` must stay out of the
     workflow's trigger list.
@@ -479,8 +491,10 @@ account is set up by `rootless_account`.
     `display_title`, the issue's or PR's, and by the shared workflow's job
     names `work` and `claude`. The `auto-requeue` mark keeps the first
     queued time and the run, and counts the starts since the allow-list
-    last commented; the third gets `auto-unstarted` instead, which also
-    stops `starting` from holding a place for it. For a draft, `go-on --unrun` keeps the unrun continue out of the idle count.
+    last commented or a job of its own wrote there; the third gets
+    `auto-unstarted` instead. A start that went past the queue, a comment
+    of the bot's that starts a job and is not the queue's, such as a flaky
+    test's, is posted again with the mark rather than queued. For a draft, `go-on --unrun` keeps the unrun continue out of the idle count.
   - **`claude-job-retry`** (`job_retry.py`) starts again what only needs
     time. `limit` reads the last part's execution file for the usage limit
     and its reset time, which `claude-job-finish`'s `WAITING` then leaves
