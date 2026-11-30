@@ -23,6 +23,12 @@ def done(stdout: str = "", stderr: str = "", code: int = 0) -> subprocess.Comple
     return subprocess.CompletedProcess([], code, stdout, stderr)
 
 
+def changed(
+    path: str, patch: str | None = "@@ -1 +1 @@\n-old\n+new", sha: str = "b1", status: str = "modified",
+) -> dict[str, str | None]:
+    return {"filename": path, "previous_filename": None, "status": status, "sha": sha, "patch": patch}
+
+
 class GitHub:
     """gh, with one answer to `gh pr checks` per call, the last one repeating."""
 
@@ -35,13 +41,14 @@ class GitHub:
         created: str | subprocess.CompletedProcess[str] = CREATED,
         pr: dict[str, Any] | subprocess.CompletedProcess[str] | None = None,
         since: Sequence[str] | subprocess.CompletedProcess[str] = (),
+        compares: dict[str, dict[str, Any]] | None = None,
     ) -> None:
         self.answers, self.base = list(answers), base
         self.mergeable = mergeable if isinstance(mergeable, subprocess.CompletedProcess) else list(mergeable)
         self.calls: list[tuple[str, ...]] = []
         self.asked, self.created = asked or {}, created
-        self.pr = pr if pr is not None else {"labels": [], "body": "", "headRefOid": "abc"}
-        self.since = since
+        self.pr = pr if pr is not None else {"labels": [], "body": "", "headRefOid": "abc", "baseRefName": "main"}
+        self.since, self.compares = since, compares
 
     def __call__(self, *argv: str) -> subprocess.CompletedProcess[str]:  # noqa: C901, PLR0911, PLR0912  (a fake that answers each gh call)
         self.calls.append(argv)
@@ -52,7 +59,7 @@ class GitHub:
             return done(json.dumps(answer))
         if argv[:3] == ("gh", "run", "view"):
             return done(LOG)
-        if argv[:3] == ("gh", "pr", "view") and "labels,body,headRefOid" in argv:
+        if argv[:3] == ("gh", "pr", "view") and "labels,body,headRefOid,baseRefName" in argv:
             if isinstance(self.pr, subprocess.CompletedProcess):
                 return cast("subprocess.CompletedProcess[str]", self.pr)
             return done(json.dumps(self.pr))
@@ -74,9 +81,12 @@ class GitHub:
                 return cast("subprocess.CompletedProcess[str]", answer)
             return done("\n".join(json.dumps(each) for each in answer))
         if argv[:2] == ("gh", "api") and "/compare/" in argv[2]:
+            if self.compares is not None:
+                return done(json.dumps(self.compares[argv[2].split("/compare/")[1]]))
             if isinstance(self.since, subprocess.CompletedProcess):
                 return cast("subprocess.CompletedProcess[str]", self.since)
-            return done(json.dumps(list(self.since)))
+            files = [changed(path) for path in self.since]
+            return done(json.dumps({"status": "ahead", "files": files}))
         if argv[:2] == ("gh", "api"):
             return done(json.dumps(list(self.base)))
         raise AssertionError(argv)
@@ -455,7 +465,7 @@ PASSED = f"Closes #1\n\n<details><summary>Tried: ✅ passed, at {SHA}, profile t
 
 
 def pr(*labels: str, body: str = PASSED) -> dict[str, Any]:
-    return {"labels": [{"name": name} for name in labels], "body": body, "headRefOid": "abc"}
+    return {"labels": [{"name": name} for name in labels], "body": body, "headRefOid": "abc", "baseRefName": "main"}
 
 
 @pytest.mark.parametrize("labels", [(), ("claude",), ("claude:review",), ("claude:ui",), ("claude:plan", "claude:ui")])
@@ -491,6 +501,64 @@ def test_a_pass_with_only_docs_changed_since_lets_it_through(since: list[str]) -
     github = GitHub([check()], pr=pr("claude:full"), since=since)
     assert hook("gh pr ready 3", github) == 0
     assert ("gh", "api", f"repos/o/r/compare/{SHA}...abc") in [call[:3] for call in github.calls]
+
+
+def amended(
+    then: list[dict[str, str | None]], now: list[dict[str, str | None]], status: str = "diverged",
+) -> GitHub:
+    compares = {
+        f"{SHA}...abc": {"status": status, "files": [changed("src/everything.ts")]},
+        f"main...{SHA}": {"status": "ahead", "files": then},
+        "main...abc": {"status": "ahead", "files": now},
+    }
+    return GitHub([check()], pr=pr("claude:full"), compares=compares)
+
+
+CODE = changed("src/board.ts")
+NOTE = changed("docs/guide.md", "@@ -1 +1 @@\n-a long line\n+a long\n+line")
+
+
+@pytest.mark.parametrize(
+    ("then", "now"),
+    [
+        ([CODE, changed("docs/guide.md")], [CODE, NOTE]),
+        ([CODE], [changed("src/board.ts", "@@ -41,2 +57,2 @@ def moved():\n context\n-old\n+new", sha="b2")]),
+        ([changed("logo.png", None)], [changed("logo.png", None)]),
+    ],
+    ids=["a markdown line amended", "hunks moved by a rebase", "the same binary"],
+)
+def test_an_amended_head_with_the_same_code_change_is_let_through(
+    then: list[dict[str, str | None]], now: list[dict[str, str | None]],
+) -> None:
+    assert hook("gh pr ready 3", amended(then, now)) == 0
+
+
+@pytest.mark.parametrize(
+    ("then", "now"),
+    [
+        ([CODE, changed("src/api.ts")], [changed("src/board.ts", "@@ -1 +1 @@\n-old\n+other"), changed("src/api.ts")]),
+        ([changed("src/board.ts", None)], [changed("src/board.ts", None, sha="b2")]),
+        ([CODE], []),
+        ([], [CODE]),
+        ([CODE], [changed("src/board.ts", status="added")]),
+    ],
+    ids=["a line or a resolved conflict", "another binary", "no longer changed", "newly changed", "another status"],
+)
+def test_an_amended_head_with_another_code_change_is_refused_naming_it_alone(
+    then: list[dict[str, str | None]], now: list[dict[str, str | None]], capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert hook("gh pr ready 3", amended(then, now)) == 2
+    assert f"since the tester's pass at {SHA}: src/board.ts." in capsys.readouterr().err
+
+
+def test_a_head_behind_the_tested_sha_compares_what_the_pr_changes() -> None:
+    assert hook("gh pr ready 3", amended([CODE], [CODE], status="behind")) == 0
+
+
+def test_a_tested_sha_that_is_an_ancestor_takes_the_one_compare() -> None:
+    github = amended([], [], status="identical")
+    github.compares = {f"{SHA}...abc": {"status": "identical", "files": []}}
+    assert hook("gh pr ready 3", github) == 0
 
 
 def test_a_pass_says_rebased_unchanged_beside_its_sha() -> None:
@@ -546,7 +614,7 @@ def test_red_checks_are_said_before_a_missing_pass(capsys: pytest.CaptureFixture
 def test_the_pass_is_read_from_the_linked_pr_it_names() -> None:
     github = GitHub([check()], pr=pr("claude:full"))
     assert hook("gh pr ready 4 -R o/other", github) == 0
-    assert ("gh", "pr", "view", "4", "-R", "o/other", "--json", "labels,body,headRefOid") in github.calls
+    assert ("gh", "pr", "view", "4", "-R", "o/other", "--json", "labels,body,headRefOid,baseRefName") in github.calls
     assert ("gh", "api", f"repos/o/other/compare/{SHA}...abc") in [call[:3] for call in github.calls]
 
 
