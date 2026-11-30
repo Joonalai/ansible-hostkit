@@ -333,7 +333,8 @@ when the issue has no acceptance lines of its own, and the agreed design to
   - What is still red when you stop, a workflow change you are proposing
     among the reasons, keeps the PR a draft. A PR already ready goes back
     with `gh pr ready --undo <n>`. Your comment names the check and what it
-    needs.
+    needs. What only the user can settle is `Status: asked: <what>`, never
+    `done`: a `done` draft the gate refuses goes on by itself.
 - **The last step at every level is `gh pr ready <n>`**, when Progress says
   done, set before it, and the checks are green, the lead alone included,
   and with `-R` for each linked PR. A hook refuses it while a check is

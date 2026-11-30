@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, override
 
+import job_checks
 import job_finish
 import pytest
 
@@ -29,6 +30,7 @@ class Gh(list[tuple[str, ...]]):
         graph: Iterable[dict[str, Any]] | None = (),
         firsts: Iterable[str] = (),
         refusal: str = "",
+        refusal_code: int = 1,
         earlier: str = "",
         head: str = "a1",
         checks: Iterable[dict[str, str]] | None = (),
@@ -38,6 +40,7 @@ class Gh(list[tuple[str, ...]]):
         self.created = created
         self.head, self.checks = head, None if checks is None else list(checks)
         self.firsts, self.refusal, self.earlier = list(firsts), refusal, earlier
+        self.refusal_code = refusal_code
         self.comments, self.notes, self.graph = list(comments), list(notes), None if graph is None else list(graph)
         self.checkout, self.pr, self.draft_ok, self.body, self.draft = checkout, pr, draft_ok, body, draft
 
@@ -48,7 +51,7 @@ class Gh(list[tuple[str, ...]]):
             ).stdout.strip()
         self.append(argv)
         if argv[0] == "claude-job-checks" and self.refusal:
-            raise subprocess.CalledProcessError(1, argv, output=self.refusal + "\n")
+            raise subprocess.CalledProcessError(self.refusal_code, argv, output=self.refusal + "\n")
         if argv[1:3] == ("pr", "list") and "--search" in argv:
             return "\n".join(self.firsts)
         if argv[1:3] == ("pr", "list") and argv[argv.index("--state") + 1] == "all":
@@ -1487,3 +1490,63 @@ def test_the_ceiling_holds_for_an_early_failure_that_moved(checkout: Path, tmp_p
     gh, note = fail_early(checkout, started_by(tmp_path, mark(head="b2")), auto(job_finish.ROUNDS, mark(head="b2")), commit=True)
 
     assert_asked(gh, note, "asked: not done after 12 jobs")
+
+
+REFUSAL = "o/r#7 has failing checks: Tests / lint. <!-- claude:auto-continue -->"
+DONE_BODY = "Closes #3\n\nLevel: claude:full · Status: done\nNext: none\n"
+
+
+def refused(checkout: Path, comments: list[str], outcome: str = "success", code: int = 1) -> Gh:
+    gh = Gh(checkout, pr=PR_URL, body=DONE_BODY, comments=comments, refusal=REFUSAL, refusal_code=code)
+    job_finish.main(going_on(outcome), run=gh)
+    return gh
+
+
+def written(gh: Gh) -> tuple[str, list[str]]:
+    (edit,) = gh.called("gh", "pr", "edit", PR_URL)
+    return edit[-1], [call[-1] for call in gh.called("gh", "pr", "comment", PR_URL)]
+
+
+def test_a_done_draft_the_gate_refuses_goes_on_with_the_reason(checkout: Path) -> None:
+    body, comments = written(refused(checkout, auto(1)))
+
+    (note,) = comments
+    assert body == DONE_BODY.replace("Status: done", "Status: working")
+    assert note.startswith(f"@claude continue\n\n{job_finish.AUTO}\n")
+    assert "2 of 12 in all." in note
+    assert "The gate: o/r#7 has failing checks: Tests / lint." in note
+    assert note.count("<!-- claude:auto-continue -->") == 1
+
+
+def test_the_same_refusal_with_nothing_moved_counts_as_idle(checkout: Path) -> None:
+    _, comments = written(refused(checkout, auto(1, mark(step="none"))))
+
+    assert " idle=1 -->" in comments[0]
+
+
+@pytest.mark.parametrize(
+    "comments",
+    [auto(job_finish.ROUNDS), auto(1, mark(step="none", idle=1))],
+    ids=["out of rounds", "stopped moving"],
+)
+def test_a_done_draft_the_gate_refuses_is_asked_where_the_work_gives_up(
+    checkout: Path, comments: list[str],
+) -> None:
+    body, notes = written(refused(checkout, comments))
+
+    (note,) = notes
+    assert "Status: asked: o/r#7 has failing checks: Tests / lint." in body
+    assert not note.startswith("@claude")
+    assert "so it waits for you" in note
+    assert "The ready gate refuses it: o/r#7 has failing checks" in note
+
+
+def test_a_refusal_because_someone_asked_starts_no_job_over_theirs(checkout: Path) -> None:
+    body, comments = written(refused(checkout, auto(1), code=job_finish.ASKED_MORE))
+
+    assert body == DONE_BODY.replace("Status: done", "Status: working")
+    assert comments == []
+
+
+def test_finish_and_checks_agree_on_the_exit_for_asked_more() -> None:
+    assert job_finish.ASKED_MORE == job_checks.ASKED_EXIT

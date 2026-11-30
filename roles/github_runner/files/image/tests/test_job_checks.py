@@ -852,6 +852,13 @@ def test_ready_waits_for_checks_still_running_before_the_gate(capsys: pytest.Cap
     assert capsys.readouterr().out == ""
 
 
+def test_ready_exits_3_when_someone_asked_for_more() -> None:
+    github = GitHub([check()], asked={"issues/comments": [{"user": 5, "body": "@claude also this", "at": "2026-11-12T05:00:00Z"}]})
+    clock = Clock()
+    code = job_checks.ready("https://github.com/o/r/pull/3", ENV, github, clock, clock.sleep)
+    assert code == job_checks.ASKED_EXIT
+
+
 def test_ready_prints_the_gates_reason_without_the_leads_advice(capsys: pytest.CaptureFixture[str]) -> None:
     github = GitHub([check("lint", "fail")])
     clock = Clock()

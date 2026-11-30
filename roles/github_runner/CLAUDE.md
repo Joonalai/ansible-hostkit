@@ -391,8 +391,15 @@ account is set up by `rootless_account`.
       ready through `claude-job-checks --ready`, which waits for the
       checks, since the lead pushed minutes before, then asks the hook's
       own gate, so it needs what the lead's would: the tester's pass at the head and
-      green checks; refused, it says `asked: <the gate's reason>` with
-      one comment, since the queue takes no draft at `done`. A
+      green checks. Refused, it is mostly the lead's to fix, a check or a
+      pass at an older sha, and `asked` is what nothing continues, so it
+      goes back to `working` and on by `go_on`, with the reason in the
+      continue; the finish's edit is of the status alone, so it is no step
+      of Next done, and the same refusal with nothing moved runs into the
+      idle bound. Where `go_on` gives up, `asked: <the gate's reason>` with
+      one comment. A refusal because someone asked for more, `--ready`'s
+      exit 3, gets `working` and no continue: a bot's continue would
+      replace their run, the one pending in the concurrency group. A
       lead that ended well before half the job's time
       with nothing of the job's committed, on HEAD or in a related
       repository, is asked too, with a note naming the levels that give
