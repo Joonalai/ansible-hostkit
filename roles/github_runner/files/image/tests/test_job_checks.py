@@ -1,7 +1,7 @@
 import io
 import json
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, cast, override
 
@@ -108,6 +108,94 @@ def test_waiting_stops_at_the_limit() -> None:
     checks, waited = run_wait(GitHub([check(bucket="pending")]))
     assert waited >= job_checks.LIMIT
     assert job_checks.result("3", REPO, checks, GitHub([])) == 3
+
+
+EARLY = [check("lint", "fail"), check("unit", "pending")]
+LATE = [check("lint", "fail"), check("unit")]
+
+
+def waited_for(github: GitHub, argv: list[str], monkeypatch: pytest.MonkeyPatch) -> tuple[int, float]:
+    clock = Clock()
+    real = job_checks.wait
+
+    def timed(
+        number: str, repo: str, env: Mapping[str, str], run: job_checks.Run, *, fail_fast: bool = False,
+    ) -> list[job_checks.Check]:
+        return real(number, repo, env, run, clock, clock.sleep, fail_fast=fail_fast)
+
+    monkeypatch.setattr(job_checks, "wait", timed)
+    return job_checks.main(argv, ENV, run=github), clock.now
+
+
+@pytest.mark.parametrize("bucket", ["fail", "cancel"])
+def test_a_failure_returns_before_the_pending_checks_and_names_them(
+    bucket: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    github = GitHub([check("lint", bucket), check("unit", "pending")])
+
+    code, waited = waited_for(github, ["3"], monkeypatch)
+
+    assert code == 1
+    assert job_checks.SETTLE <= waited < job_checks.LIMIT
+    out = capsys.readouterr().out
+    assert "FAILED: Tests / lint" in out
+    assert "Still running: Tests / unit" in out
+
+
+def test_pending_checks_with_no_failure_are_waited_for_to_the_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    code, waited = waited_for(GitHub([check("unit", "pending")]), ["3"], monkeypatch)
+
+    assert code == 3
+    assert waited >= job_checks.LIMIT
+
+
+def test_rerun_waits_for_every_check_after_a_failure(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(job_checks, "ask_rerun", lambda *_: None)
+    github = GitHub(EARLY, EARLY, EARLY, EARLY, LATE)
+
+    code, waited = waited_for(github, ["3", "--rerun"], monkeypatch)
+
+    assert code == 1
+    assert waited > job_checks.SETTLE
+    assert "Still running" not in capsys.readouterr().out
+
+
+def test_rerun_asks_nothing_and_exits_3_while_checks_run_at_the_limit(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    asked = []
+    monkeypatch.setattr(job_checks, "ask_rerun", lambda *args: asked.append(args))
+
+    code, waited = waited_for(GitHub(EARLY), ["3", "--rerun"], monkeypatch)
+
+    assert (code, asked) == (3, [])
+    assert waited >= job_checks.LIMIT
+    assert "run this again" in capsys.readouterr().out
+
+
+def test_now_reads_once_without_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
+    github = GitHub([check("unit", "pending")])
+
+    code, waited = waited_for(github, ["3", "--now"], monkeypatch)
+
+    assert (code, waited) == (3, 0)
+    assert [call[:3] for call in github.calls].count(("gh", "pr", "checks")) == 1
+
+
+def test_now_with_rerun_gets_the_usage() -> None:
+    github = GitHub([check()])
+
+    assert job_checks.main(["3", "--now", "--rerun"], ENV, run=github) == 2
+    assert github.calls == []
+
+
+def test_ready_waits_past_a_failure_for_the_checks_still_running() -> None:
+    clock = Clock()
+
+    assert job_checks.ready("https://github.com/o/r/pull/3", ENV, GitHub(EARLY), clock, clock.sleep) == 1
+    assert clock.now >= job_checks.LIMIT
 
 
 def test_the_jobs_own_run_is_left_out() -> None:
@@ -526,7 +614,7 @@ def run_info(sha: str = HEAD, event: str = "pull_request", conclusion: str = "fa
 def checks_main(github: Rerun, monkeypatch: pytest.MonkeyPatch, *argv: str) -> int:
     """Main, with the checks read once for each wait: test_job_checks's others time the wait."""
     read = job_checks.read
-    monkeypatch.setattr(job_checks, "wait", lambda number, repo, env, run, *_: read(number, repo, env, run))
+    monkeypatch.setattr(job_checks, "wait", lambda number, repo, env, run, **_: read(number, repo, env, run))
     return job_checks.main(list(argv), ENV, run=github)
 
 
