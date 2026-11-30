@@ -8,6 +8,14 @@ carry.
 
 <!-- version list -->
 
+## v0.11.1 (2026-11-30)
+
+### Bug Fixes
+
+- **queue**: Hold next parts at the cap and count only running drafts
+  ([`ad1653e`](https://github.com/Joonalai/ansible-hostkit/commit/ad1653ee407bcde5bfdc39d28f4379b29cf7622d))
+
+
 ## v0.11.0 (2026-11-30)
 
 ### Bug Fixes
