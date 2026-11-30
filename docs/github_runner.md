@@ -64,6 +64,18 @@ flowchart LR
   schedule, a stopped draft goes on, or the next queued issue starts:
   those with the entry's `priority_labels` first, then in the order they
   were queued. A comment on work that exists is never held.
+- **A start that never ran is queued again.** When a job fails before it
+  has a runner, as in a GitHub Actions incident, an issue the queue or a
+  label started goes back in the queue at its old turn, the next time a job
+  ends or the schedule runs. After three such starts in a row the bot
+  comments with the runs' links and leaves the issue to you. A draft's
+  continue that never ran counts as one of its rounds, but not as a job
+  that moved nothing. A run you cancel while it waits for a runner looks
+  the same to GitHub, so it is queued again too: to stop it, remove the
+  issue's working label and `<bot>:queued`. This needs the work runners' cap, the App's
+  `Actions: read`, and the caller workflow's own run names: with a
+  `run-name` of its own, no lost start is recognised. An issue whose runner
+  died before the job's first step is not recognised either.
 - **One issue, one pull request.** An issue is one pull request in each
   repository it touches, however large: it goes on over jobs, and work
   that spans layers is built and reviewed one layer at a time. It is split
