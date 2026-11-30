@@ -1,6 +1,6 @@
 import datetime as dt
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import override
 
@@ -38,7 +38,7 @@ class Gh(list[tuple[str, ...]]):
         prs: Iterable[dict[str, object]] = (),
         recent: Iterable[tuple[int, Iterable[str]]] = (),
         queued: Iterable[tuple[int, Iterable[str], float]] = (),
-        comments: dict[int, list[tuple[str, bool, float]]] | None = None,
+        comments: Mapping[int, Sequence[tuple[str, object, float]]] | None = None,
         finish: dict[int, str] | None = None,
     ) -> None:
         super().__init__()
@@ -55,6 +55,10 @@ class Gh(list[tuple[str, ...]]):
         path = argv[2] if argv[2] != "--method" else argv[4]
         if "-f" in argv or "DELETE" in argv:
             return ""
+        if path.endswith("/issues?state=open&per_page=100"):
+            return ""
+        if path.endswith("/comments?per_page=100"):
+            return ""
         if "/pulls?" in path:
             return "\n".join(json.dumps(each) for each in self.prs)
         if "issues?" in path:
@@ -65,7 +69,8 @@ class Gh(list[tuple[str, ...]]):
             return "\n".join(ago(minutes) for n, _, minutes in self.queued if n == number)
         if path.endswith("/comments"):
             return "\n".join(
-                json.dumps([user, marked, ago(minutes)]) for user, marked, minutes in self.comments.get(number, ())
+                json.dumps([user, marked is True, ago(minutes), marked == "cost"])
+                for user, marked, minutes in self.comments.get(number, ())
             )
         return ""
 
@@ -433,3 +438,214 @@ def test_next_does_nothing_without_a_cap(env: dict[str, str]) -> None:
 
 def test_an_unknown_command_gets_the_usage(env: dict[str, str]) -> None:
     assert job_queue.main(["", "jump"], env, run=Gh(), now=NOW) == 2
+
+
+# starts that never ran
+
+
+def job(
+    name: str = "claude", conclusion: str = "failure", runner: str = "", steps: int = 0,
+) -> dict[str, object]:
+    return {"name": f"caller / {name}", "conclusion": conclusion, "runner_name": runner, "steps": steps}
+
+
+class Lost(Gh):
+    """gh over one open issue, #9, its comments, label events and runs."""
+
+    def __init__(
+        self,
+        jobs: Iterable[dict[str, object]] = (job(),),
+        notes: Iterable[tuple[str, str, float]] = (),
+        events: Iterable[tuple[str, float]] = (("claude:full", 90),),
+        labels: Iterable[str] = ("claude:full",),
+        status: str = "completed",
+        title: str = "Fix it",
+        bodies: Iterable[str] = (),
+        runs: Iterable[tuple[int, str, str]] | None = None,
+    ) -> None:
+        super().__init__()
+        self.jobs, self.notes, self.events = list(jobs), list(notes), list(events)
+        self.issue = {"number": 9, "title": "Fix it", "labels": list(labels)}
+        self.runs = [(31, status, title)] if runs is None else list(runs)
+        self.bodies = list(bodies)
+
+    @override
+    def __call__(self, *argv: str) -> str:  # noqa: PLR0911  (a fake that answers each call)
+        path = argv[2] if len(argv) > 2 else ""
+        if argv[0] != "gh" or "-f" in argv or "DELETE" in argv:
+            return super().__call__(*argv)
+        self.append(argv)
+        if path.endswith("/issues?state=open&per_page=100"):
+            return json.dumps(self.issue)
+        if path.endswith("/comments?per_page=100"):
+            return "\n".join(json.dumps([user, body, ago(made)]) for user, body, made in self.notes)
+        if path.endswith("/events"):
+            if ".label.name ==" in argv[-1]:
+                return "\n".join(ago(made) for name, made in self.events if name == "claude:queued")
+            return "\n".join(json.dumps([name, ago(made)]) for name, made in self.events)
+        if path.endswith("/actions/runs/9000"):
+            return "5"
+        if "/actions/workflows/5/runs" in path:
+            return "\n".join(json.dumps({"id": i, "status": s, "title": t}) for i, s, t in self.runs)
+        if "/jobs?" in path:
+            return "\n".join(json.dumps(each) for each in self.jobs)
+        if "/pulls?state=all" in path:
+            return "\n".join(json.dumps(body) for body in self.bodies)
+        self.pop()
+        return super().__call__(*argv)
+
+
+@pytest.fixture
+def next_env(env: dict[str, str]) -> dict[str, str]:
+    return {**env, "GITHUB_RUN_ID": "9000"}
+
+
+def requeued(env: dict[str, str], gh: Lost) -> str:
+    assert job_queue.main(["", "next"], env, run=gh, now=NOW) == 0
+    return gh.posted().get(9, "")
+
+
+def mark(run_id: int, since: float = 200) -> str:
+    return f"<!-- claude:auto-requeue since={ago(since)} run={run_id} -->\nBack in the queue."
+
+
+FROM_QUEUE = "@claude continue\n\n<!-- claude:auto-queue -->\nA runner is free."
+
+
+@pytest.mark.parametrize("conclusion", ["failure", "cancelled"])
+def test_next_requeues_a_labelled_start_that_never_had_a_runner(
+    next_env: dict[str, str], conclusion: str,
+) -> None:
+    gh = Lost(jobs=[job("work", "success", "hosted", 3), job(conclusion=conclusion)])
+
+    said = requeued(next_env, gh)
+
+    assert said.startswith(f"<!-- claude:auto-requeue since={ago(90)} run=31 -->")
+    assert ("gh", "api", "repos/o/r/issues/9/labels", "-f", "labels[]=claude:queued") in gh.labelled()
+
+
+def test_next_requeues_a_queue_start_keeping_when_it_was_first_queued(next_env: dict[str, str]) -> None:
+    gh = Lost(notes=[(BOT, FROM_QUEUE, 60)], events=[("claude:full", 300), ("claude:queued", 200)])
+
+    assert requeued(next_env, gh).startswith(f"<!-- claude:auto-requeue since={ago(200)} run=31 -->")
+
+
+def test_next_requeues_when_the_first_job_never_had_a_runner(next_env: dict[str, str]) -> None:
+    gh = Lost(jobs=[job("work"), job(conclusion="skipped")])
+
+    assert "run=31" in requeued(next_env, gh)
+
+
+@pytest.mark.parametrize(
+    "gh",
+    [
+        Lost(status="queued"),
+        Lost(status="in_progress"),
+        Lost(jobs=[job(runner="r1", steps=4)]),
+        Lost(jobs=[job(runner="r1")]),
+        Lost(jobs=[job(conclusion="success", runner="r1", steps=9)]),
+        Lost(jobs=[job("work", "success", "hosted", 3), job(conclusion="skipped")]),
+        Lost(runs=[]),
+        Lost(title="Another issue"),
+        Lost(runs=[(32, "in_progress", "Fix it"), (31, "completed", "Fix it")]),
+        Lost(notes=[(BOT, "Which way?", 60)]),
+        Lost(notes=[(ME, "@claude continue", 60)]),
+        Lost(bodies=["Closes #9"]),
+        Lost(labels=["claude:full", "claude:queued"]),
+        Lost(labels=["claude:full", "claude:waiting"]),
+        Lost(labels=["claude:plan"]),
+    ],
+    ids=[
+        "queued", "in-progress", "ran-and-failed", "runner-lost", "succeeded", "claude-skipped", "no-run",
+        "another-title", "newer-run", "bot-spoke", "owner-spoke", "had-a-pr", "queued-already", "waiting", "plan",
+    ],
+)
+def test_next_leaves_an_issue_whose_start_is_not_lost(next_env: dict[str, str], gh: Lost) -> None:
+    gh.clear()
+
+    assert requeued(next_env, gh) == ""
+    assert gh.labelled() == []
+
+
+def test_next_gives_up_after_the_third_unrun_start_with_the_runs_linked(next_env: dict[str, str]) -> None:
+    gh = Lost(notes=[(BOT, mark(11), 180), (BOT, mark(21), 120), (BOT, FROM_QUEUE, 60)])
+
+    said = requeued(next_env, gh)
+
+    assert said.startswith("<!-- claude:auto-unstarted -->")
+    assert all(f"https://github.com/o/r/actions/runs/{run_id}" in said for run_id in (11, 21, 31))
+    assert gh.labelled() == []
+
+
+def test_next_counts_unrun_starts_since_the_owner_last_spoke(next_env: dict[str, str]) -> None:
+    gh = Lost(notes=[(BOT, mark(11), 180), (BOT, mark(21), 120), (ME, "try again", 90), (BOT, FROM_QUEUE, 60)])
+
+    assert "auto-requeue" in requeued(next_env, gh)
+
+
+def test_an_issue_given_up_holds_no_place(next_env: dict[str, str]) -> None:
+    gh = Lost(notes=[(BOT, "<!-- claude:auto-unstarted -->\nIt waits for you.", 5)])
+    gh.recent = [(9, ["claude:full"])]
+    gh.queued = [(8, ["claude:full", "claude:queued"], 20)]
+    next_env["CLAUDE_WORK_RUNNERS"] = "1"
+
+    job_queue.main(["", "next"], next_env, run=gh, now=NOW)
+
+    assert 8 in gh.posted()
+
+
+def test_a_requeued_issue_keeps_its_turn(next_env: dict[str, str]) -> None:
+    gh = Gh(queued=[(8, [], 50), (9, [], 5)])
+    original = gh.__class__.__call__
+
+    def run(*argv: str) -> str:
+        if argv[2:3] == ("repos/o/r/issues/9/comments?per_page=100",):
+            return json.dumps([BOT, mark(31, since=70), ago(5)])
+        return original(gh, *argv)
+
+    assert job_queue.queue(run, next_env) == [9, 8]
+
+
+@pytest.mark.parametrize(("runner", "flags"), [("", ("--unrun",)), ("r1", ())])
+def test_next_says_when_a_drafts_last_continue_never_ran(
+    next_env: dict[str, str], runner: str, flags: tuple[str, ...],
+) -> None:
+    drafts = Gh(prs=[{**pr(1, updated=200), "title": "Fix it"}], comments={1: [(BOT, True, 190)]})
+    runs = Lost(jobs=[job(runner=runner, steps=1 if runner else 0)])
+
+    def run(*argv: str) -> str:
+        if argv[0] == "gh" and ("/actions/" in argv[2]):
+            return runs(*argv)
+        return drafts(*argv)
+
+    job_queue.main(["", "next"], next_env, run=run, now=NOW)
+
+    assert [call[4:] for call in drafts if call[0] == "claude-job-finish"] == [flags]
+
+
+def test_a_cost_comment_after_a_continue_does_not_hide_that_it_never_ran(next_env: dict[str, str]) -> None:
+    drafts = Gh(
+        prs=[{**pr(1, updated=200), "title": "Fix it"}], comments={1: [(BOT, True, 190), (BOT, "cost", 189)]},
+    )
+    runs = Lost()
+
+    def run(*argv: str) -> str:
+        if argv[0] == "gh" and "/actions/" in argv[2]:
+            return runs(*argv)
+        return drafts(*argv)
+
+    job_queue.main(["", "next"], next_env, run=run, now=NOW)
+
+    assert [call[4:] for call in drafts if call[0] == "claude-job-finish"] == [("--unrun",)]
+
+
+def test_a_draft_just_continued_is_seen_past_the_cost_comment(env: dict[str, str]) -> None:
+    gh = Gh(prs=[pr(1, "stopped", updated=5)], comments={1: [(BOT, True, 5), (BOT, "cost", 4)]})
+
+    job_queue.main(["", "next"], {**env, "GITHUB_RUN_ID": "9000"}, run=gh, now=NOW)
+
+    assert gh.continued() == []
+
+
+def test_the_requeue_comment_says_how_to_stop_it(next_env: dict[str, str]) -> None:
+    assert "remove its working label and `claude:queued`" in requeued(next_env, Lost())

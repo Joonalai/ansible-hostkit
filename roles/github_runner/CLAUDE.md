@@ -456,6 +456,24 @@ account is set up by `rootless_account`.
     soft: two issues labelled in the same second may both pass. The
     labels `<bot>:queued` and `<bot>:waiting` must stay out of the
     workflow's trigger list.
+    A job that fails before it has a runner runs no step of its own, so
+    `next` looks for what that dropped before it fills places: an open
+    issue with a working label, no PR of the bot's in any state, whose
+    last word is the queue's start or a label newer than every comment.
+    Only the run says it never ran: completed, the `claude` job failed or
+    cancelled with an empty `runner_name` and no steps, or the `work` job
+    it waits for so. A run still queued or in progress, or any run of the
+    same title since that ran, leaves the issue alone; requeueing one only
+    waiting for a runner would start it twice. `cancelled` stays beside
+    `failure`, since GitHub documents the job it drops after its longest
+    wait for a self-hosted runner as canceled, though a run cancelled by
+    hand then looks the same. The bot's cost comment is not a draft's last
+    word: on its first job it lands just after the continue. Runs are matched by
+    `display_title`, the issue's or PR's, and by the shared workflow's job
+    names `work` and `claude`. The `auto-requeue` mark keeps the first
+    queued time and the run, and counts the starts since the allow-list
+    last commented; the third gets `auto-unstarted` instead, which also
+    stops `starting` from holding a place for it. For a draft, `go-on --unrun` keeps the unrun continue out of the idle count.
   - **`claude-job-retry`** (`job_retry.py`) starts again what only needs
     time. `limit` reads the last part's execution file for the usage limit
     and its reset time, which `claude-job-finish`'s `WAITING` then leaves

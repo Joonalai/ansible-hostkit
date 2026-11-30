@@ -1363,6 +1363,29 @@ def test_go_on_leaves_a_draft_with_no_work_left_alone(checkout: Path, status: st
     assert not gh.called("gh", "pr", "comment")
 
 
+@pytest.mark.parametrize(("flags", "outcome"), [([], "asked"), (["--unrun"], "continued")])
+def test_go_on_counts_an_unrun_continue_as_a_round_but_not_as_idle(
+    checkout: Path, flags: list[str], outcome: str, capsys: pytest.CaptureFixture[str],
+) -> None:
+    gh = Gh(checkout, body=STOPPED_BODY, comments=auto(2, mark(idle=1)))
+
+    assert job_finish.cli(["go-on", "7", "It stopped with work left", *flags], GO_ON_ENV, run=gh) == 0
+
+    assert capsys.readouterr().out.splitlines()[-1] == outcome
+    if flags:
+        (posted,) = [call for call in gh if "-f" in call and call[2] == "repos/o/r/issues/7/comments"]
+        assert "3 of 12 in all." in posted[-1]
+        assert " idle=1 -->" in posted[-1]
+
+
+def test_go_on_holds_the_ceiling_for_unrun_continues(checkout: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    gh = Gh(checkout, body=STOPPED_BODY, comments=auto(job_finish.ROUNDS))
+
+    job_finish.cli(["go-on", "7", "why", "--unrun"], GO_ON_ENV, run=gh)
+
+    assert capsys.readouterr().out.splitlines()[-1] == "asked"
+
+
 def test_go_on_links_the_run_url_it_is_given(checkout: Path) -> None:
     gh = Gh(checkout, body="Status: working", comments=auto(job_finish.ROUNDS))
 

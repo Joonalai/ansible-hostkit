@@ -2,7 +2,7 @@
 """Push what a Claude job left behind, for the workflow's step after Claude.
 
     claude-job-finish
-    claude-job-finish go-on <number> <why>    claude-job-queue's, for a draft left with work
+    claude-job-finish go-on <number> <why> [--unrun]    claude-job-queue's, for a draft left with work
 
 Whatever stopped Claude, a usage limit, the time limit or a crash, nothing
 it did is lost: uncommitted work is committed, the branch pushed, and a
@@ -105,11 +105,14 @@ passing "Tried" at the head where the level needs one, and green checks.
 When the gate refuses, Progress says asked, with its reason, and one
 comment says so.
 
-`go-on <number> <why>` is the queue's, for a draft left with work that no
+`go-on <number> <why> [--unrun]` is the queue's, for a draft left with work that no
 job is on: the same rule, so there is one of it. It comments the continue
 and prints `continued`, or, for work that stopped moving or used its
 rounds, says asked in Progress, by the same edit, with the same note, once,
-since an asked draft is never the queue's again, and prints `asked`. A
+since an asked draft is never the queue's again, and prints `asked`.
+With `--unrun`, the queue's word that the run of the last continue never
+had a runner, that continue counts towards ROUNDS but not as one that
+moved nothing. A
 draft with no work left prints `left`. It reads GITHUB_REPOSITORY,
 GITHUB_WORKFLOW, CLAUDE_ALLOWED_IDS, CLAUDE_APP_BOT_ID, and RUN_URL or the
 run's own URL from GITHUB_SERVER_URL and GITHUB_RUN_ID.
@@ -164,7 +167,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
@@ -469,10 +472,11 @@ def moved_early(run: Run, number: str, env: Env, now: float) -> bool:
         return False
 
 
-def next_round(run: Run, number: str, env: Env) -> tuple[int, str]:
+def next_round(run: Run, number: str, env: Env, unrun: bool = False) -> tuple[int, str]:  # noqa: FBT001, FBT002 (the callers pass it by position)
     """The round the work would go on in and the mark its continue carries,
     or SPENT or STUCK with no mark. A PR that cannot be read counts as one
-    nothing moved on, so it neither goes on for ever nor waits at once.
+    nothing moved on, so it neither goes on for ever nor waits at once. An
+    unrun last continue had no job to move anything.
     """
     earlier = continues(run, number, env)
     if len(earlier) >= ROUNDS:
@@ -483,6 +487,8 @@ def next_round(run: Run, number: str, env: Env) -> tuple[int, str]:
     except (KeyError, TypeError, ValueError, subprocess.CalledProcessError) as error:
         print(f"::warning::Could not tell what #{number}'s last job moved: {getattr(error, 'stderr', '') or error}")
         state = State(last.head, last.step, last.green, last.idle + 1) if last else None
+    if unrun and last and state:
+        state = replace(state, idle=min(state.idle, last.idle))
     if state is not None and state.idle >= IDLE_ROUNDS:
         return STUCK, ""
     return len(earlier) + 1, state.mark() if state else ""
@@ -859,7 +865,7 @@ def spent_note(url: str, again: int) -> str:
     )
 
 
-def resume(number: str, why: str, env: Env, run: Run = sh) -> int:
+def resume(number: str, why: str, env: Env, run: Run = sh, unrun: bool = False) -> int:  # noqa: FBT001, FBT002 (the callers pass it by position)
     """claude-job-queue's: continue a draft left with work, or ask the owner
     when it stopped moving or used its rounds. Prints which, `continued`,
     `asked` or `left`, last.
@@ -870,7 +876,7 @@ def resume(number: str, why: str, env: Env, run: Run = sh) -> int:
     if not LEFT.search(text):
         print("left")
         return 0
-    again, mark = next_round(run, number, env)
+    again, mark = next_round(run, number, env, unrun)
     if again > 0:
         note = continue_note(again, mark, f"{why}, and a runner is free, so the work goes on by itself")
         run("gh", "api", f"repos/{repo}/issues/{number}/comments", "-f", f"body={note}")
@@ -1069,11 +1075,13 @@ def finish_checkout(env: Env, run: Run) -> str:  # noqa: C901
 
 
 def cli(argv: list[str], env: Env = os.environ, run: Run = sh) -> int:
-    """`go-on <number> <why>` for the queue, or the job's end with no arguments."""
-    if len(argv) == 3 and argv[0] == "go-on" and argv[1].isdigit():  # noqa: PLR2004  (the command, number and why)
-        return resume(argv[1], argv[2], env, run)
+    """`go-on <number> <why> [--unrun]` for the queue, or the job's end with no arguments."""
+    unrun = argv[3:] == ["--unrun"]
+    words = argv[:3] if unrun else argv
+    if len(words) == 3 and words[0] == "go-on" and words[1].isdigit():  # noqa: PLR2004  (the command, number and why)
+        return resume(words[1], words[2], env, run, unrun)
     if argv:
-        print("usage: claude-job-finish [go-on <number> <why>]", file=sys.stderr)
+        print("usage: claude-job-finish [go-on <number> <why> [--unrun]]", file=sys.stderr)
         return 2
     return main(env, run)
 
