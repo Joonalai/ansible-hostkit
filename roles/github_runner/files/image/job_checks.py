@@ -89,7 +89,8 @@ ready and a linked PR's checkout is not the hook's.
 lead wrote done and ran out of time before `gh pr ready`: it waits for the
 checks as the plain command does, then marks the PR ready when the hook
 would let it through, and otherwise prints the hook's
-reason, without the advice to the lead, and exits 1.
+reason, without the advice to the lead, and exits 1, or 3 when the reason
+is that someone asked for more.
 
 `--waiting` is the same question as a step's, for a rebase the bot asked
 for itself, which the workflow skips when someone has asked since: their
@@ -140,6 +141,11 @@ STAMP = re.compile(r"^\S*\d{4}-\d\d-\d\dT[\d:.]+Z\s?")
 MENTION = f"@{BOT}".lower()
 FIX = "Fix what you can. What stays red stays a draft: say which check and why in your comment."
 # Where someone can ask on a PR, and when each says it was written.
+# How the refusal begins when someone has asked for more, and what --ready
+# exits with then: that comment's job is already waiting, so
+# claude-job-finish starts none of its own over it.
+ASKED_MORE = "since this job started, the user asked for more on"
+ASKED_EXIT = 3
 # How often, and how far apart, GitHub is asked whether a PR merges.
 TRIES, WAIT = 4, 5
 # What GitHub's `mergeable` can say.
@@ -410,7 +416,7 @@ def refusal(
         return f"whether anyone asked for more on {repo}#{number} since this job started could not be read ({error})."
     if asked:
         return (
-            f"since this job started, the user asked for more on {repo}#{number}: {' '.join(asked)}. "
+            f"{ASKED_MORE} {repo}#{number}: {' '.join(asked)}. "
             "That started a job of its own, which comes after this one, so leave the PR a draft and "
             "say in your comment that the next job takes what was asked."
         )
@@ -756,7 +762,8 @@ def ready(
 ) -> int:
     """Wait for the PR's checks, LIMIT at most, then mark it ready through
     the hook's gate: 0 when it is, 1 when the gate refuses, with its reason
-    printed, and 2 when gh failed. A lead that wrote done pushed last
+    printed, ASKED_EXIT when it refuses because someone asked for more, and
+    2 when gh failed. A lead that wrote done pushed last
     minutes before, and checks still running would ask the owner for
     nothing.
     """
@@ -768,7 +775,7 @@ def ready(
     reason = refusal(pr, env, run, fix="", sleep=sleep)
     if reason is not None:
         print(reason)
-        return 1
+        return ASKED_EXIT if reason.startswith(ASKED_MORE) else 1
     done = run("gh", "pr", "ready", str(number), "-R", repo)
     if done.returncode:
         print(f"`gh pr ready` failed: {(done.stderr or done.stdout).strip()[:300]}")

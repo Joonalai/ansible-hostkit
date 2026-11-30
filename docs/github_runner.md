@@ -152,7 +152,9 @@ checks are green, it does not conflict with its base, and nobody on the
 allow-list has asked for more since the job started. A level with the
 tester also needs the tester's pass, which holds over an amend or a rebase
 that leaves the pull request's own change outside `docs/` and Markdown as
-it was. A branch that is only behind its base
+it was. When a job ends before marking its draft ready and the gate
+refuses it, the work goes on by itself with the gate's reason, within the
+usual limits on rounds. A branch that is only behind its base
 is ready as it is, so a green pull request may have been tested against a
 slightly older base, and two changes that merge cleanly can still break
 each other. The default branch's own CI is what catches that.

@@ -102,8 +102,13 @@ done, with no note, since nothing waits. A draft whose Progress says done,
 from a lead that ran out of time before `gh pr ready`, is marked ready
 through `claude-job-checks --ready`, the gate the lead's own passes: a
 passing "Tried" at the head where the level needs one, and green checks.
-When the gate refuses, Progress says asked, with its reason, and one
-comment says so.
+What the gate refuses is mostly the lead's to fix, so Progress goes back
+to working and the work goes on by the same rule as other work left, with
+the gate's reason in the continue; where that rule gives up, Progress says
+asked, with the reason, and one comment says so. When the gate refuses
+because someone on the allow-list asked for more, Progress says working
+and nothing is commented: that comment's job waits already, and a continue
+would take its place in the concurrency group.
 
 `go-on <number> <why> [--unrun]` is the queue's, for a draft left with work that no
 job is on: the same rule, so there is one of it. It comments the continue
@@ -287,6 +292,8 @@ WORKING = re.compile(r"(Status: )working\b[^\n<]*")
 DONE = re.compile(r"(Status: )done\b[^\n<]*")
 # How much of the ready gate's reason the status line carries.
 REASON_CHARS = 200
+# claude-job-checks --ready's exit when someone has asked for more.
+ASKED_MORE = 3
 # A Progress that says work is left, which an end of the workflow's rewrites.
 LEFT = re.compile(r"(Status: )(?:working|stopped)\b[^\n<]*")
 # What marks the workflow's own "@<bot> continue", which the workflow
@@ -736,29 +743,51 @@ def with_status(text: str, status: str) -> str:
     return LEFT.sub(lambda found: found[1] + status, text, count=1)
 
 
-def mark_ready(run: Run, pr: str, text: str, url: str) -> bool:
+def mark_ready(run: Run, pr: str, text: str, env: Env, now: float) -> bool:
     """A draft whose lead wrote done and ran out of time before `gh pr
-    ready`: marked ready through the lead's own gate, or asked with the
-    gate's reason and one comment saying so. True: either way nothing more
-    is said.
+    ready`: marked ready through the lead's own gate, or, refused, put back
+    to work with the gate's reason. True: either way nothing more is said.
     """
     try:
         run("claude-job-checks", "--ready", pr)
     except subprocess.CalledProcessError as error:
         reason = (error.stdout or error.stderr or "").strip() or f"the gate exited {error.returncode}"
+        if error.returncode == ASKED_MORE:
+            run("gh", "pr", "edit", pr, "--body", DONE.sub(lambda found: found[1] + "working", text, count=1))
+            print(f"{pr}: someone asked for more, so their job goes on with it.")
+            return True
     else:
         print(f"{pr}: Progress said done, so it is marked ready.")
         return True
+    refused(run, pr, text, reason.replace("<!--", ""), env, now)
+    return True
+
+
+def refused(run: Run, pr: str, text: str, reason: str, env: Env, now: float) -> None:  # noqa: PLR0913, PLR0917 (what mark_ready hands on)
+    """Go on with a done draft the gate refuses, by the rule other work left
+    goes on by, or ask the owner where that gives up.
+    """
+    url = env["RUN_URL"]
+    again, mark = go_on(run, pr, env["OUTCOME"], env, now)
+    if again > 0:
+        run("gh", "pr", "edit", pr, "--body", DONE.sub(lambda found: found[1] + "working", text, count=1))
+        why = "Progress said done, but the ready gate refuses it, so the work goes on in a new job by itself"
+        note = continue_note(again, mark, why)
+        run("gh", "pr", "comment", pr, "--body", f"{note} [Job run]({url})\n\nThe gate: {reason}")
+        return
     line = " ".join(reason.replace("<", "").replace(">", "").split())
     if len(line) > REASON_CHARS:
         line = line[: REASON_CHARS - 1] + "…"
     run("gh", "pr", "edit", pr, "--body", DONE.sub(lambda found: found[1] + "asked: " + line, text, count=1))
+    if again in (IDLE, SPENT, STUCK):
+        usual = idle_note(env, url) if again == IDLE else spent_note(url, again)
+        run("gh", "pr", "comment", pr, "--body", f"{usual}\n\nThe ready gate refuses it: {reason}")
+        return
     note = (
         f"Progress said done, but the job ended before marking this PR ready, and the ready gate refuses it: "
         f"{reason}\n\nIt stays a draft. [Job run]({url})"
     )
     run("gh", "pr", "comment", pr, "--body", note)
-    return True
 
 
 # Each return is one way a job ends, and they read best in a row.
@@ -769,7 +798,7 @@ def settle(run: Run, pr: str, outcome: str, env: Env, now: float | None = None) 
     the lead forgot to update it, so it says done, with no note, since a
     note that it stopped would be false. A draft the lead left at done is
     marked ready, through the gate the lead's own `gh pr ready` passes, or
-    asked with its reason. Whether it said on the PR what comes next: that
+    goes on with its reason. Whether it said on the PR what comes next: that
     the work goes on, or, when it stopped moving or used its rounds, what
     the user can do with it.
     """
@@ -781,7 +810,7 @@ def settle(run: Run, pr: str, outcome: str, env: Env, now: float | None = None) 
     found = json.loads(run("gh", "pr", "view", pr, "--json", "body,isDraft") or "{}")
     text = found.get("body") or ""
     if found.get("isDraft") and DONE.search(text):
-        return mark_ready(run, pr, text, url)
+        return mark_ready(run, pr, text, env, time.time() if now is None else now)
     if not WORKING.search(text):
         return False
     if not found.get("isDraft", True):
