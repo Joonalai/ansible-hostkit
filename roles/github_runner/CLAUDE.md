@@ -515,9 +515,15 @@ account is set up by `rootless_account`.
     compare of that sha with the head to change nothing outside
     `UNTRIED`, `docs/` and Markdown: the rule that says so in the lead's
     rules was once passed over by a lead, which marked an earlier PR
-    ready after a rebase that changed a test. It compares on GitHub, not
+    ready after a rebase that changed a test. A sha that is no ancestor of
+    the head, after an amend or a rebase, is not compared with the head:
+    GitHub's three dots go from the merge base, which would list all the PR
+    changes, so one rewrapped Markdown line refused a tested PR. The PR's
+    own changes against its base are compared then instead, at the sha and
+    at the head, by each file's added and removed lines, status, previous
+    name, or blob where there is no patch. It compares on GitHub, not
     in the checkout, since a linked PR's checkout is not the hook's, and
-    a sha a fold took off GitHub is a refusal. `<n> --rerun`, for a
+    a sha GitHub no longer has is a refusal. `<n> --rerun`, for a
     failure the lead believes is not its change's, only asks: one comment
     per head sha with a `<bot>:rerun-asked <sha>` mark and the failed
     checks' runs, after which the lead ends at `stopped`, the queue

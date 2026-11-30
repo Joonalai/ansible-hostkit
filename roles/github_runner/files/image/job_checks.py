@@ -77,7 +77,11 @@ hook also refuses it unless the description has a "Tried" section whose
 summary starts `Tried: ✅ passed, at <sha>`, and the PR's head changes
 nothing since that sha outside what a tester does not try, `docs/` and
 Markdown. Where the lead forgets the tester's pass, or changes code after
-it, as a rebase whose conflict it resolved does, the PR stays a draft. It
+it, as a rebase whose conflict it resolved does, the PR stays a draft. A
+sha that an amend or a rebase has taken off the branch is no ancestor of
+the head, so then what the PR changes against its base is compared, at the
+sha and now: each file's added and removed lines, status and previous
+name, and the blob where GitHub gives no patch. It
 compares on GitHub, the PR's head as pushed, since that is what is marked
 ready and a linked PR's checkout is not the hook's.
 
@@ -150,6 +154,10 @@ UNTRIED = ("docs/*", "*.md")
 TRIED = re.compile(r"<summary>\s*(?:<b>\s*)?Tried:\s*(?:</b>\s*)?✅ passed, at ([0-9a-f]{7,40})\b")
 # GitHub's compare lists at most this many files, so a list this long may hide more.
 COMPARE_FILES = 300
+# What is read of a compare.
+COMPARED = "{status, files: [.files[]? | {filename, previous_filename, status, sha, patch}]}"
+# A compare's status when its first end is an ancestor of its second.
+ANCESTOR = ("ahead", "identical")
 # How many of the changed paths a refusal names: enough to say which.
 SHOWN = 5
 
@@ -447,32 +455,76 @@ def tried_level(labels: set[str]) -> str | None:
     return None
 
 
-def changed_since(sha: str, head: str, repo: str, run: Run = sh) -> list[str]:
-    """The paths the head changes since the sha that a tester would try,
-    a rename's old path among them.
-    """
-    done = run(
-        "gh", "api", f"repos/{repo}/compare/{sha}...{head}",
-        "--jq", "[.files[]? | .filename, (.previous_filename // empty)]",
-    )
+def compare(ends: str, repo: str, run: Run = sh) -> tuple[str, list[dict[str, str | None]]]:
+    """The status and files of GitHub's compare of the ends, `base...head`."""
+    done = run("gh", "api", f"repos/{repo}/compare/{ends}", "--jq", COMPARED)
     try:
-        paths = json.loads(done.stdout)
-    except ValueError:
+        found = json.loads(done.stdout)
+        status = str(found["status"])
+        files = cast("list[dict[str, str | None]]", list(found["files"]))
+    except (ValueError, KeyError, TypeError):
         raise Unreadable((done.stderr or done.stdout).strip()[:300]) from None
-    if done.returncode or not isinstance(paths, list):
+    if done.returncode:
         raise Unreadable((done.stderr or done.stdout).strip()[:300])
-    if len(paths) >= COMPARE_FILES:
-        return [f"{len(paths)} files or more"]
+    return status, files
+
+
+def own_change(file: Mapping[str, str | None]) -> tuple[object, ...]:
+    """What a compare says a file's change is, wherever in the file it
+    landed: the added and removed lines, without hunk headers and context,
+    or the blob's sha when GitHub gives no patch.
+    """
+    patch = file.get("patch")
+    if patch is None:
+        content: object = file.get("sha")
+    else:
+        content = [line for line in patch.split("\n") if line.startswith(("+", "-", "\\"))]
+    return file.get("status"), file.get("previous_filename"), content
+
+
+def differing(
+    then: list[dict[str, str | None]], now: list[dict[str, str | None]],
+) -> list[dict[str, str | None]]:
+    """The files whose change is not the same in both lists, as each has them."""
+    before = {file["filename"]: file for file in then}
+    after = {file["filename"]: file for file in now}
+    found = []
+    for name in dict.fromkeys([*before, *after]):
+        old, new = before.get(name), after.get(name)
+        if old is None or new is None or own_change(old) != own_change(new):
+            found.extend(file for file in (old, new) if file is not None)
+    return found
+
+
+def changed_since(sha: str, head: str, base: str, repo: str, run: Run = sh) -> list[str]:
+    """The paths the head changes since the sha that a tester would try, a
+    rename's old path among them. When the sha is no ancestor of the head,
+    after an amend or a rebase, a compare of the two would list all the PR
+    changes, so what the PR changes against its base, then and now, is
+    compared.
+    """
+    status, files = compare(f"{sha}...{head}", repo, run)
+    if status in ANCESTOR:
+        longest = len(files)
+    else:
+        then = compare(f"{base}...{sha}", repo, run)[1]
+        now = compare(f"{base}...{head}", repo, run)[1]
+        longest = max(len(then), len(now))
+        files = differing(then, now)
+    if longest >= COMPARE_FILES:
+        return [f"{longest} files or more"]
+    named_by = (path for file in files for path in (file["filename"], file.get("previous_filename")))
+    paths = dict.fromkeys(path for path in named_by if path is not None)
     return [path for path in paths if not any(fnmatch.fnmatch(path, each) for each in UNTRIED)]
 
 
 def untried(number: str, repo: str, run: Run = sh) -> str | None:
     """Why the PR lacks the tester's pass its level needs, or None."""
-    done = run("gh", "pr", "view", number, "-R", repo, "--json", "labels,body,headRefOid")
+    done = run("gh", "pr", "view", number, "-R", repo, "--json", "labels,body,headRefOid,baseRefName")
     try:
         pr = json.loads(done.stdout)
         labels = {label["name"] for label in pr["labels"]}
-        body, head = pr["body"] or "", pr["headRefOid"]
+        body, head, base = pr["body"] or "", pr["headRefOid"], pr["baseRefName"]
     except (ValueError, KeyError, TypeError):
         return f"whether {repo}#{number} needs the tester's pass could not be read ({(done.stderr or done.stdout).strip()[:300]})."
     level = tried_level(labels)
@@ -487,7 +539,7 @@ def untried(number: str, repo: str, run: Run = sh) -> str | None:
         )
     sha = found[1]
     try:
-        changed = changed_since(sha, head, repo, run)
+        changed = changed_since(sha, head, base, repo, run)
     except Unreadable as error:
         return f"what {repo}#{number} changed since the tester's pass at {sha} could not be read ({error})."
     if changed:

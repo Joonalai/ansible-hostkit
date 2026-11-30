@@ -150,7 +150,9 @@ Read the **Decisions** and any ⚠️ summary line before merging.
 The lead marks a pull request ready only through a gate in the image: its
 checks are green, it does not conflict with its base, and nobody on the
 allow-list has asked for more since the job started. A level with the
-tester also needs the tester's pass. A branch that is only behind its base
+tester also needs the tester's pass, which holds over an amend or a rebase
+that leaves the pull request's own change outside `docs/` and Markdown as
+it was. A branch that is only behind its base
 is ready as it is, so a green pull request may have been tested against a
 slightly older base, and two changes that merge cleanly can still break
 each other. The default branch's own CI is what catches that.
