@@ -63,7 +63,11 @@ flowchart LR
   the owner hold nothing. When a job ends, or on the shared workflow's
   schedule, a stopped draft goes on, or the next queued issue starts:
   those with the entry's `priority_labels` first, then in the order they
-  were queued. A comment on work that exists is never held.
+  were queued. A comment on work that exists is never held, but the next
+  part of an issue done in parts is new work, so it is held too. A working
+  draft holds its place only while a job of it may run: a run under its title or
+  its issue's queued or in progress, or it was set within half an hour. A job
+  that ended frees its place at once.
 - **A start that never ran is queued again.** When a job fails before it
   has a runner, as in a GitHub Actions incident, an issue the queue or a
   label started goes back in the queue at its old turn, the next time a job

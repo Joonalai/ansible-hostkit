@@ -12,8 +12,13 @@ cap waits its turn.
 
 What holds a place is what a job is on or will be resumed by itself.
 In work is the number of the bot's open draft PRs whose Progress says
-Status: working, but for one not updated for STALE_MINUTES, whose job died
-with the host and which counts as stopped. A draft labelled <bot>:waiting
+Status: working and which have a job on them: one updated within
+STARTING_MINUTES, or with a run under its title or its issue's queued or
+in progress. A
+working draft whose run has finished holds nothing, however its Progress
+reads, so a job that died without setting it back is not counted for
+long. With the runs unreadable, a working draft counts until it is stale
+(STALE_MINUTES untouched). A draft labelled <bot>:waiting
 is in work for WAITING_DAYS, longer than any usage limit lasts:
 claude-job-retry starts it again by itself, and one it has not started by
 then counts as stopped too. What was started in the last STARTING_MINUTES
@@ -27,8 +32,9 @@ been turned to asked yet, and neither does an asked draft, which waits for
 the owner, or a ready, merged or closed PR.
 
 - gate, the claude job's first step after the level: on an issues event
-  whose label is a working level, for an issue with no open PR of the
-  bot's, when in work is at the cap or over, it labels the issue
+  whose label is a working level, or on an issue_comment carrying the
+  next-part mark, for an issue with no open PR of the bot's, when in work
+  is at the cap or over, it labels the issue
   <bot>:queued and writes queued=true to $GITHUB_OUTPUT, and the job's
   later steps do not run. Any other event passes: a comment continues work
   that exists, and is never held. Two issues labelled in the same second
@@ -96,6 +102,8 @@ WORKING = {BOT, f"{BOT}:review", f"{BOT}:full"}
 # claude-job-finish's mark, so that its ROUNDS count bounds these too, and
 # this script's own for an issue it takes from the queue.
 CONTINUE = f"<!-- {BOT}:auto-continue -->"
+# The mark of the next part of an issue done in parts, which starts a new draft.
+NEXT_PART = f"<!-- {BOT}:auto-next"
 FROM_QUEUE = f"<!-- {BOT}:auto-queue -->"
 # What a requeue of a start that never ran leaves: when the issue was first
 # queued, and the run that never ran. And what the last such comment says
@@ -211,28 +219,99 @@ def left(pr: Pull, now: float) -> bool:
     return pr.draft and (pr.status == "stopped" or (pr.status == "working" and stale(pr, now)))
 
 
-def in_work(prs: list[Pull], now: float) -> int:
-    """How many of the bot's drafts a job is on, or goes on by itself."""
-    return sum(1 for pr in prs if pr.draft and pr.status == "working" and not stale(pr, now))
+def draft_runs(run: Run, env: Env, now: float) -> list[dict[str, object]] | None:
+    """The workflow's runs a draft's job could be on, or None when they cannot be read."""
+    try:
+        return runs_since(run, env, now - RUNS_HOURS * 60 * 60)
+    except (KeyError, ValueError, OSError, subprocess.CalledProcessError) as error:
+        print(f"::warning::Could not tell which drafts are being worked on: {error}")
+        return None
+
+
+def issue_title(run: Run, env: Env, number: int) -> str:
+    """The title of an issue, or '' when it cannot be read. A job started
+    from the issue runs under that title until its draft's first job does.
+    """
+    try:
+        return run("gh", "api", f"repos/{env['GITHUB_REPOSITORY']}/issues/{number}", "--jq", ".title").strip()
+    except (OSError, subprocess.CalledProcessError) as error:
+        print(f"::warning::#{number}: could not read its title: {error}")
+        return ""
+
+
+def running(pr: Pull, runs: list[dict[str, object]] | None, now: float, titles: frozenset[str]) -> bool:
+    """Whether a working draft has a job on it: set just now, or with a run
+    under its title or its issue's queued or in progress. A draft whose run
+    has finished holds nothing, however its Progress reads. When the runs
+    cannot be read, only the STALE_MINUTES rule is left.
+    """
+    if waiting(pr, now) or now - pr.updated <= STARTING_MINUTES * 60:
+        return True
+    if runs is None:
+        return not stale(pr, now)
+    return any(each["title"] in titles and each["status"] != "completed" for each in runs)
+
+
+def busy(run: Run, env: Env, prs: list[Pull], now: float) -> set[int]:
+    """The numbers of the bot's drafts a job is on, or goes on by itself."""
+    drafts = [pr for pr in prs if pr.draft and pr.status == "working"]
+    if not drafts:
+        return set()
+    runs = draft_runs(run, env, now)
+    found = set()
+    for pr in drafts:
+        titles = {pr.title} | ({issue_title(run, env, pr.issue)} if pr.issue is not None else set())
+        if running(pr, runs, now, frozenset(titles - {""})):
+            found.add(pr.number)
+    return found
+
+
+def starts_part(event: dict[str, object]) -> bool:
+    """Whether a new comment on an issue is the bot's mark for the next part
+    of an issue done in parts: that starts a new draft, unlike a continue.
+    """
+    comment = event.get("comment")
+    body = comment.get("body") if isinstance(comment, dict) else None
+    return event.get("action") == "created" and NEXT_PART in str(body or "")
+
+
+def wanted(env: Env, event: dict[str, object]) -> bool:
+    """Whether the event starts new work the gate may hold: a working label
+    on an issue, or the next part of one, which only the bot's own comment
+    on an issue still carrying a working label may do.
+    """
+    if env.get("GITHUB_EVENT_NAME") == "issues":
+        label = event.get("label")
+        name = label.get("name", "") if isinstance(label, dict) else ""
+        return event.get("action") == "labeled" and str(name) in WORKING
+    if env.get("GITHUB_EVENT_NAME") != "issue_comment" or not starts_part(event):
+        return False
+    comment = event.get("comment")
+    user = comment.get("user") if isinstance(comment, dict) else None
+    author = str(user.get("id", "")) if isinstance(user, dict) else ""
+    issue = event.get("issue")
+    labels = issue.get("labels") if isinstance(issue, dict) else None
+    names = {str(each.get("name", "")) for each in labels if isinstance(each, dict)} if isinstance(labels, list) else set()
+    return author == env.get("CLAUDE_APP_BOT_ID") and bool(names & WORKING)
 
 
 def gate(run: Run, env: Env, now: float) -> int:
-    """Hold a newly labelled issue while the runners are full."""
+    """Hold a newly labelled issue, or the next part of one, while the runners are full."""
     limit = cap(env)
-    if not limit or env.get("GITHUB_EVENT_NAME") != "issues":
+    if not limit:
         return 0
     with open(env["GITHUB_EVENT_PATH"]) as event_file:
         event = json.load(event_file)
-    label = (event.get("label") or {}).get("name", "")
     issue = event.get("issue") or {}
-    if event.get("action") != "labeled" or label not in WORKING or "pull_request" in issue:
+    if "pull_request" in issue or not wanted(env, event):
         return 0
     number = int(issue["number"])
     prs = pulls(run, env)
     if any(pr.issue == number for pr in prs):
         return 0
-    held = in_work(prs, now) + starting(run, env, prs, now, but=number)
-    held += sum(1 for pr in prs if left(pr, now) and resumable(run, env, pr, now))
+    working = busy(run, env, prs, now)
+    held = len(working) + starting(run, env, prs, now, but=number)
+    held += sum(1 for pr in prs if left(pr, now) and pr.number not in working and resumable(run, env, pr, now))
     if held < limit:
         return 0
     run("gh", "api", f"repos/{env['GITHUB_REPOSITORY']}/issues/{number}/labels", "-f", f"labels[]={QUEUED}")
@@ -636,11 +715,12 @@ def next_(run: Run, env: Env, now: float) -> int:
         return 0
     prs = pulls(run, env)
     requeue_lost(run, env, prs)
-    free = limit - in_work(prs, now) - starting(run, env, prs, now)
+    working = busy(run, env, prs, now)
+    free = limit - len(working) - starting(run, env, prs, now)
     if free <= 0:
         print(f"{limit - free} of {limit} in work, nothing started")
         return 0
-    free = resume_drafts(run, env, prs, free, now)
+    free = resume_drafts(run, env, [pr for pr in prs if pr.number not in working], free, now)
     if free > 0:
         for number in queue(run, env)[:free]:
             try:

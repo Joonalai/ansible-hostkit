@@ -452,7 +452,12 @@ account is set up by `rootless_account`.
     does nothing. `gate`, right after the level, labels a newly labelled
     issue `<bot>:queued` when the cap is reached, and the job's later
     steps skip on its `queued` output; only an `issues` event with a
-    working label and no open PR of the bot's is ever held. A stopped
+    working label, or a comment carrying the `auto-next` mark of the next
+    part, and no open PR of the bot's on the issue, is ever held. A
+    working draft holds a place only while a run under its title or its
+    issue's is queued or in progress, or it was set within 30 minutes: a
+    finished run holds nothing, so a job that died without setting its draft
+    back frees its place at once, not after `STALE_MINUTES`. A stopped
     draft with rounds left holds a place too, or the next issue started
     beside work left unfinished; so does a working one whose job died. The
     ready PRs and the `asked` ones may pile up. The goal is that the queue
