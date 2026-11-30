@@ -2,7 +2,8 @@
 """Wait for a PR's checks, and say what failed.
 
     claude-job-checks <number> [-R owner/name]    wait, and print the result
-    claude-job-checks <number> --rerun            the same, asking once for a rerun of what failed
+    claude-job-checks <number> --now              print what the checks say now, without waiting
+    claude-job-checks <number> --rerun            wait for all, asking once for a rerun of what failed
     claude-job-checks --hook                      Claude Code's PreToolUse hook
     claude-job-checks --waiting <number>          a step's: has someone asked since
     claude-job-checks --ready <pr>                claude-job-finish's: the hook's gate, then ready
@@ -10,14 +11,19 @@
 
 A job's turn ends at its last push, long before CI has said anything, so
 nothing would otherwise look at it. The lead runs this after that push. It
-polls until every check on the PR's head has finished, up to nine minutes so
-that one call fits Claude Code's longest Bash timeout, and prints each failed
-check with the end of its log, and whether the same check fails on the base
-too. A job's own run is left out, since on a review event GitHub lists it
+polls until every check on the PR's head has finished, or one has failed or
+been cancelled while others still run, so that the lead starts on it at
+once; never before SETTLE, in which a push's checks appear, and up to nine
+minutes so that one call fits Claude Code's longest Bash timeout. It prints
+each failed check with the end of its log, whether the same check fails on
+the base too, and which still run. With `--rerun`, as for `--ready`, it
+waits for them all. A job's own run is left out, since on a review event GitHub lists it
 among the PR's checks and it could only ever be running.
 
-It exits 0 when nothing failed, or there are no checks; 1 when one failed; 2
-when GitHub would not say; and 3 when they are still running.
+It exits 0 when nothing failed, or there are no checks; 1 when one failed,
+whether or not others still run; 2 when GitHub would not say; and 3 when
+they are still running and none has failed, or, with `--rerun`, whenever
+any still runs.
 
 With `--rerun`, which the lead adds for a failure it believes is not its
 change's, it asks for the failed checks' workflow runs to be rerun, once
@@ -260,9 +266,12 @@ def wait(  # noqa: PLR0913, PLR0917
     run: Run = sh,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], object] = time.sleep,
+    *,
+    fail_fast: bool = False,
 ) -> list[Check]:
-    """The checks once they have finished, or as they are at the limit:
-    after a rerun asked for at the head is made, SETTLE more, LIMIT in all.
+    """The checks once they have finished, or, with fail_fast, once one has
+    failed, or as they are at the limit: after a rerun asked for at the head
+    is made, SETTLE more, LIMIT in all.
     """
     start = clock()
     while (pending := rerun_pending(number, repo, env, run)) is not None:
@@ -273,7 +282,9 @@ def wait(  # noqa: PLR0913, PLR0917
     settled_from = clock()
     while True:
         checks = read(number, repo, env, run)
-        if clock() - start >= LIMIT or (clock() - settled_from >= SETTLE and not running(checks)):
+        settled = clock() - settled_from >= SETTLE
+        over = not running(checks) or (fail_fast and failed(checks))
+        if clock() - start >= LIMIT or (settled and over):
             return checks
         sleep(POLL)
 
@@ -714,17 +725,22 @@ def ready(
 
 
 def checked(argv: list[str], env: Mapping[str, str], run: Run = sh) -> int:
-    """Wait for the named PR's checks, print the result, and ask for a
-    rerun of what failed when the lead added --rerun.
+    """Wait for the named PR's checks, or with --now only read them, print
+    the result, and ask for a rerun of what failed when the lead added
+    --rerun and all have finished: a head is asked about once, and a run
+    still going cannot be rerun.
     """
-    rerunning = "--rerun" in argv
-    number, repo = named(" ".join(word for word in argv if word != "--rerun"), env)
-    if number is None or not repo:
-        print("usage: claude-job-checks <number> [-R owner/name] [--rerun]", file=sys.stderr)
+    rerunning, now = "--rerun" in argv, "--now" in argv
+    number, repo = named(" ".join(word for word in argv if word not in ("--rerun", "--now")), env)
+    if number is None or not repo or (rerunning and now):
+        print("usage: claude-job-checks <number> [-R owner/name] [--rerun | --now]", file=sys.stderr)
         return 2
     try:
-        checks = wait(number, repo, env, run)
+        checks = read(number, repo, env, run) if now else wait(number, repo, env, run, fail_fast=not rerunning)
         code = result(number, repo, checks, run)
+        if rerunning and running(checks):
+            print("Nothing is asked to be rerun while checks still run: run this again.")
+            return 3
         if rerunning and failed(checks):
             ask_rerun(number, repo, checks, run)
     except Unreadable as error:

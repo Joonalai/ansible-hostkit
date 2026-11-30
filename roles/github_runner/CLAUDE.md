@@ -491,8 +491,15 @@ account is set up by `rootless_account`.
     `MAX_UNASKED`, 18, above what the scripts together may write, on the
     bot's marked comments since someone on the allow-list last commented. The rest of what it does is the next note.
   - **`claude-job-checks`** (`job_checks.py`), which the lead runs after
-    its last push, waits for the PR's checks and prints what failed, and
-    as a hook refuses `gh pr ready` until they are green, while the PR
+    its last push, waits for the PR's checks and prints what failed. It
+    returns on the first failure or cancellation, after `SETTLE`, with
+    others still running, so the lead fixes while they run and reads again
+    with `--now`, which does not wait, before it pushes; a push then
+    carries every fix known. `--rerun` and `--ready` still wait for all,
+    and `--rerun` asks nothing, exit 3, while any check still runs.
+    A run cancelled by `cancel-in-progress` after a push is of the old
+    head, which the head's checks do not list. And
+    as a hook it refuses `gh pr ready` until they are green, while the PR
     conflicts with its base, and while someone on the allow-list has
     asked on the PR, a `@<bot>` comment, review or review comment,
     since the job's run was created: that comment's job waits behind this

@@ -308,16 +308,23 @@ when the issue has no acceptance lines of its own, and the agreed design to
   waits for the PR's checks and prints each failure with the end of its log.
   Do this in every job that pushed, a comment's small change included. A
   passing test run or `prek` of your own says nothing about what CI found.
-  - Exit 3 means they are still running: run it again.
+  - Exit 3 means they are still running and none has failed: run it again.
+  - It returns as soon as a check fails, naming the ones still running:
+    start on the fix then, without waiting for those. Just before you push
+    it, before `gh pr ready --undo` too, run `claude-job-checks <n> --now`,
+    which reads without waiting, and fix what has failed meanwhile in the
+    same push.
   - A failure of this change is fixed, by `engineer` on `{{ github_runner_bot }}:review` and
     `{{ github_runner_bot }}:full`, folded into its commit, pushed and checked again, at most
     twice in a job.
   - A failure marked as failing on the base too is not this change's: leave
     it, unless the fix is a line, and say so in your comment.
   - A failure you believe is not this change's, a test it does not touch
-    that passes on the base, is rerun before anything waits for the user.
+    that passes on the base, is rerun before anything waits for the user,
+    once the rest have finished, which `--rerun` waits for.
     You do not rerun it: run `claude-job-checks <n> --rerun`, which asks
-    the workflow for it once per head, then end the job at
+    the workflow for it once per head. Exit 3 from it means checks still
+    run and nothing was asked: run it again. Once it has asked, end the job at
     `Status: stopped: the failed checks are rerun once`. The workflow
     reruns them after your job, and the next job waits for them again.
     What fails again after a rerun, or what it says was asked for at this

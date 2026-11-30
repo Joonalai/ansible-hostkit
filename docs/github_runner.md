@@ -155,6 +155,11 @@ is ready as it is, so a green pull request may have been tested against a
 slightly older base, and two changes that merge cleanly can still break
 each other. The default branch's own CI is what catches that.
 
+The lead does not wait for every check to start on a fix: it hears of the
+first failure while the others still run, and takes in what failed
+meanwhile before it pushes. Marking ready still needs every check finished
+and green.
+
 A failed, cancelled or timed out check that the lead believes is not its
 change's is rerun once per head. A rerun that could rerun nothing does not
 count.
