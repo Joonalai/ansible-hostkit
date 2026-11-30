@@ -8,6 +8,43 @@ carry.
 
 <!-- version list -->
 
+## v0.11.0 (2026-11-30)
+
+### Bug Fixes
+
+- End the lead's wait for checks by its part's stop time
+  ([`4f4b696`](https://github.com/Joonalai/ansible-hostkit/commit/4f4b696d3d8796f7747bbb2f845072e1d3d2bcd6))
+
+- Go on with a done draft the ready gate refuses
+  ([`43753a5`](https://github.com/Joonalai/ansible-hostkit/commit/43753a591becaea92b654a2806462f71b38e2790))
+
+- Keep the tester's pass over an amend or rebase that changes no code
+  ([`1f13f28`](https://github.com/Joonalai/ansible-hostkit/commit/1f13f28030207d7d068a49059cf9c3f85279d769))
+
+- Queue again an issue whose job never had a runner
+  ([`3933852`](https://github.com/Joonalai/ansible-hostkit/commit/3933852d04283d3753d338ed671982c6104c8524))
+
+- Replace a done job's working comment and free its issue's place
+  ([`6925f4a`](https://github.com/Joonalai/ansible-hostkit/commit/6925f4a8821828aa9326ad4ae0ec82966f03c2ee))
+
+- Tell the jobs how to write commands their permissions can check
+  ([`a1bfca3`](https://github.com/Joonalai/ansible-hostkit/commit/a1bfca3e8a3b4c47e8a941baf4e2d186e10d6443))
+
+### Features
+
+- Keep an issue to one pr unless the owner asks for parts
+  ([`c292c40`](https://github.com/Joonalai/ansible-hostkit/commit/c292c40e0c5ed6ef3a37fba48fa62d404bd8e8c1))
+
+- Let a workbench session move an issue on the board
+  ([`6f41332`](https://github.com/Joonalai/ansible-hostkit/commit/6f41332fd7fd23cba7292348a417d5779f6c2567))
+
+- Let a workbench session read ci, comment and label
+  ([`4dd2f57`](https://github.com/Joonalai/ansible-hostkit/commit/4dd2f5785dc00260c1500a88ad6f6e96743c7062))
+
+- Tell the lead of a failed check while others still run
+  ([`fb22b23`](https://github.com/Joonalai/ansible-hostkit/commit/fb22b232b714eebe35b3b9a82c5f84645aadf909))
+
+
 ## v0.10.0 (2026-11-29)
 
 ### Bug Fixes
