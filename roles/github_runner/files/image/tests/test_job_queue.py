@@ -725,3 +725,131 @@ def test_next_after_a_finished_flaky_job_starts_a_queued_issue(next_env: dict[st
     job_queue.main(["", "next"], next_env, run=gh, now=NOW)
 
     assert 8 in gh.posted()
+
+
+# A draft holds a place only while a job of it may run
+
+
+def titled(number: int, title: str, *, updated: float) -> dict[str, object]:
+    """A bot's draft with a title, as the runs are listed by it."""
+    return {**pr(number, updated=updated), "title": title}
+
+
+@pytest.mark.parametrize(
+    ("runs", "held"),
+    [
+        ([(31, "completed", "Feature one")], 0),
+        ([(31, "queued", "Feature one")], 1),
+        ([(31, "in_progress", "Feature one")], 1),
+        ([(31, "in_progress", "Another")], 0),
+        ([], 0),
+    ],
+    ids=["finished", "queued", "in progress", "another title", "none listed"],
+)
+def test_a_working_draft_holds_a_place_only_while_its_run_may_work(
+    next_env: dict[str, str], runs: list[tuple[int, str, str]], held: int,
+) -> None:
+    gh = Lost(runs=runs)
+    gh.prs = [titled(1, "Feature one", updated=40)]
+
+    assert len(job_queue.busy(gh, next_env, job_queue.pulls(gh, next_env), NOW)) == held
+
+
+def test_a_draft_set_just_now_holds_its_place_whatever_its_run(next_env: dict[str, str]) -> None:
+    gh = Lost(runs=[(31, "completed", "Feature one")])
+    gh.prs = [titled(1, "Feature one", updated=5)]
+
+    assert len(job_queue.busy(gh, next_env, job_queue.pulls(gh, next_env), NOW)) == 1
+
+
+def test_a_finished_draft_run_does_not_hold_a_new_issue_at_the_cap(next_env: dict[str, str]) -> None:
+    gh = Lost(runs=[(31, "completed", "Feature one")])
+    gh.prs = [titled(1, "Feature one", updated=40)]
+    next_env["CLAUDE_WORK_RUNNERS"] = "1"
+
+    job_queue.main(["", "gate"], labelled(next_env), run=gh, now=NOW)
+
+    assert output(next_env) == ""
+    assert gh.labelled() == []
+
+
+# A part of an issue done in parts is a new draft, so the gate holds it
+
+
+def commented(env: dict[str, str], body: str, number: int = 9) -> dict[str, str]:
+    """The environment of a job started by a comment on an issue."""
+    labels = [{"name": "claude:full"}]
+    event = {
+        "action": "created",
+        "comment": {"body": body, "user": {"id": int(BOT)}},
+        "issue": {"number": number, "labels": labels},
+    }
+    Path(env["GITHUB_EVENT_PATH"]).write_text(json.dumps(event))
+    env["GITHUB_EVENT_NAME"] = "issue_comment"
+    return env
+
+
+def test_a_next_part_at_the_cap_is_queued_not_started(next_env: dict[str, str]) -> None:
+    gh = Lost(runs=[])
+    gh.prs = [titled(1, "A", updated=5), titled(2, "B", updated=5)]
+    part = commented(next_env, f"@{job_queue.BOT} continue\n{job_queue.NEXT_PART} #749 -->")
+
+    job_queue.main(["", "gate"], part, run=gh, now=NOW)
+
+    assert output(next_env) == "queued=true\n"
+    assert gh.labelled() == [("gh", "api", "repos/o/r/issues/9/labels", "-f", f"labels[]={job_queue.QUEUED}")]
+
+
+def test_a_next_part_under_the_cap_starts(next_env: dict[str, str]) -> None:
+    gh = Lost(runs=[])
+    gh.prs = [titled(1, "A", updated=5)]
+    part = commented(next_env, f"@{job_queue.BOT} continue\n{job_queue.NEXT_PART} #749 -->")
+
+    job_queue.main(["", "gate"], part, run=gh, now=NOW)
+
+    assert output(next_env) == ""
+
+
+def test_a_continue_of_a_draft_at_the_cap_still_passes(next_env: dict[str, str]) -> None:
+    gh = Lost(runs=[])
+    gh.prs = [titled(1, "A", updated=5), titled(2, "B", updated=5)]
+    cont = commented(next_env, f"@{job_queue.BOT} continue\n{job_queue.CONTINUE}")
+
+    job_queue.main(["", "gate"], cont, run=gh, now=NOW)
+
+    assert output(next_env) == ""
+    assert gh.labelled() == []
+
+
+def test_a_next_part_with_an_open_pr_of_the_issue_passes(next_env: dict[str, str]) -> None:
+    gh = Lost(runs=[])
+    gh.prs = [pr(1, issue=9), pr(2)]
+    part = commented(next_env, f"@{job_queue.BOT} continue\n{job_queue.NEXT_PART} #749 -->")
+
+    job_queue.main(["", "gate"], part, run=gh, now=NOW)
+
+    assert output(next_env) == ""
+
+
+def test_a_draft_run_under_its_issues_title_holds_its_place(next_env: dict[str, str]) -> None:
+    gh = Lost(runs=[(31, "in_progress", "Add X")])
+    gh.prs = [titled(1, "Add X endpoint", updated=45)]
+    gh.prs[0]["body"] = "Closes #9\n\nStatus: working"
+
+    assert job_queue.running(
+        job_queue.pulls(gh, next_env)[0], [{"id": 31, "status": "in_progress", "title": "Add X", "created": ""}],
+        NOW, frozenset({"Add X endpoint", "Add X"}),
+    )
+
+
+def test_a_next_part_by_someone_else_is_not_held(next_env: dict[str, str]) -> None:
+    gh = Lost(runs=[])
+    gh.prs = [titled(1, "A", updated=5), titled(2, "B", updated=5)]
+    part = commented(next_env, f"@{job_queue.BOT} continue\n{job_queue.NEXT_PART} #749 -->")
+    event = json.loads(Path(next_env["GITHUB_EVENT_PATH"]).read_text())
+    event["comment"]["user"]["id"] = 5
+    Path(next_env["GITHUB_EVENT_PATH"]).write_text(json.dumps(event))
+
+    job_queue.main(["", "gate"], part, run=gh, now=NOW)
+
+    assert output(next_env) == ""
